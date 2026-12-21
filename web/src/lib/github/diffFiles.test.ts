@@ -65,3 +65,32 @@ describe('filesInDiff', () => {
 		expect(named('logo.png')?.patch).toBeUndefined();
 	});
 });
+
+describe('filesInDiff, for a file with no lines or binary content', () => {
+	const files = filesInDiff(
+		[
+			'diff --git a/empty.txt b/empty.txt',
+			'new file mode 100644',
+			'index 0000000..e69de29',
+			'diff --git a/was empty.txt b/was empty.txt',
+			'deleted file mode 100644',
+			'index e69de29..0000000',
+			'diff --git a/run.sh b/run.sh',
+			'old mode 100644',
+			'new mode 100755',
+			'diff --git "a/tab\\there" "b/tab\\there"',
+			'new file mode 100644',
+			'index 0000000..e69de29',
+			''
+		].join('\n')
+	);
+
+	it('names it from its diff --git line', () => {
+		expect(files).toEqual([
+			{ filename: 'empty.txt', status: 'added', additions: 0, deletions: 0 },
+			{ filename: 'was empty.txt', status: 'removed', additions: 0, deletions: 0 },
+			{ filename: 'run.sh', status: 'modified', additions: 0, deletions: 0 },
+			{ filename: 'tab\\there', status: 'added', additions: 0, deletions: 0 }
+		]);
+	});
+});

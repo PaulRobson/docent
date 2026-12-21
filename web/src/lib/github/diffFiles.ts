@@ -11,7 +11,7 @@ export function filesInDiff(diff: string): PrFile[] {
 		const header = first < 0 ? lines : lines.slice(0, first);
 		const moved = valueOf(header, 'rename from ');
 		// A moved file is named by where it went; a deleted one only on its old side.
-		const filename = valueOf(header, 'rename to ') ?? pathIn(header, '+++ b/') ?? pathIn(header, '--- a/') ?? binaryPath(header);
+		const filename = valueOf(header, 'rename to ') ?? pathIn(header, '+++ b/') ?? pathIn(header, '--- a/') ?? binaryPath(header) ?? samePathIn(header[0]);
 		if (!filename) return [];
 		const patch = first < 0 ? undefined : lines.slice(first).join('\n');
 		const rows = patch?.split('\n') ?? [];
@@ -48,6 +48,18 @@ function pathIn(header: string[], marker: '+++ b/' | '--- a/'): string | undefin
 	const line = header.find((l) => l.startsWith(marker) || l.startsWith(`${sign} "${side}`));
 	const path = line?.slice(sign.length + 1).replace(/\t$/, '');
 	return path?.startsWith('"') ? path.slice(side.length + 1, -1) : path?.slice(side.length);
+}
+
+// The path on a "diff --git a/<p> b/<p>" line, for a file whose section has
+// no other: added or deleted empty, or only its mode changed. Both sides
+// name the same path, which tells where one ends when it has spaces.
+function samePathIn(line: string): string | undefined {
+	if (!line.startsWith('diff --git ')) return undefined;
+	const quoted = line.match(/^diff --git "a\/(.*)" "b\/(.*)"$/);
+	if (quoted) return quoted[2];
+	const sides = line.slice('diff --git '.length);
+	const path = sides.slice(2, (sides.length - 1) / 2);
+	return sides === `a/${path} b/${path}` && path ? path : undefined;
 }
 
 function binaryPath(header: string[]): string | undefined {
