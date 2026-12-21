@@ -3,7 +3,7 @@ import { filesInDiff } from './diffFiles.js';
 import { gh, mergeBase, pull } from './gh.server.js';
 import { isLocal } from '../local/ref.js';
 import { localRepo, localReview } from '../local/localRepos.server.js';
-import { checkRef, localCommits, localFileAt, localFiles, localGit, localHead } from '../local/localGit.server.js';
+import { checkRef, localCommits, localFileAt, localFiles, localGit, localHead, localMergeBase } from '../local/localGit.server.js';
 
 export type { PrFile, PrMeta } from '../types.js';
 import type { PrFile, PrMeta } from '../types.js';
@@ -192,18 +192,19 @@ export async function fetchPrBaseSha(owner: string, repo: string, number: string
 	return (await pull(owner, repo, number)).base;
 }
 
+// The commit the PR's old content is read at: GitHub's base, or for a local
+// branch where its head left the base, as its diff starts there.
+export async function fetchPrOldSha(owner: string, repo: string, number: string): Promise<string> {
+	const { base, head } = await pull(owner, repo, number);
+	return isLocal(owner) ? localMergeBase(repo, number, base, head) : base;
+}
+
 export async function fetchPrHeadSha(owner: string, repo: string, number: string): Promise<string> {
 	return (await pull(owner, repo, number)).head;
 }
 
 export async function fetchFileContentAtRef(owner: string, repo: string, ref: string, path: string): Promise<string | null> {
-	if (isLocal(owner)) {
-		try {
-			return await localFileAt(localRepo(repo), ref, path);
-		} catch {
-			return null;
-		}
-	}
+	if (isLocal(owner)) return localFileAt(localRepo(repo), ref, path);
 	const encodedPath = path
 		.split('/')
 		.map((segment) => encodeURIComponent(segment))
@@ -327,20 +328,23 @@ type Ref = { owner: string; repo: string; number: string };
 
 // Where several PRs stand now: for the start page, to order by when each
 // was raised and tell which have had new commits. One that can't be read
-// is left out; GitHub's failing leaves out only GitHub's.
-export async function fetchPrStatuses(prs: Ref[]): Promise<PrStatus[]> {
+// is left out. GitHub's failing leaves out only GitHub's, and marks the
+// answer partial: they're unknown, not gone.
+export async function fetchPrStatuses(prs: Ref[]): Promise<{ statuses: PrStatus[]; partial: boolean }> {
 	const local = prs.filter((pr) => isLocal(pr.owner));
 	const remote = prs.filter((pr) => !isLocal(pr.owner));
+	let partial = false;
 	const [locals, remotes] = await Promise.all([
 		Promise.all(local.map((pr) => localStatus(pr).catch(() => null))),
 		githubStatuses(remote).catch((err) => {
 			if (!local.length) throw err;
+			partial = true;
 			return [];
 		})
 	]);
 	const key = (pr: Ref) => `${pr.owner}/${pr.repo}/${pr.number}`;
 	const found = new Map([...locals, ...remotes].flatMap((s) => (s ? [[key(s), s] as const] : [])));
-	return prs.flatMap((pr) => found.get(key(pr)) ?? []);
+	return { statuses: prs.flatMap((pr) => found.get(key(pr)) ?? []), partial };
 }
 
 // A local branch is open as long as it's reviewed; its dates are its commits'.

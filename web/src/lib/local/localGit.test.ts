@@ -178,6 +178,25 @@ describe('a local branch', () => {
 		expect(localReview(slug, id).head).toBe(sha.last);
 		expect(await localFiles(slug, id)).toEqual(files);
 		expect(await localCommits(slug, id)).toEqual(commits);
+		expect(await registerLocalReview(dir, 'feature', 'main')).toEqual({ owner: LOCAL_OWNER, repo: slug, number: id });
+	});
+});
+
+describe('a local branch merged into its base by a merge commit before it was read again', () => {
+	it('takes the commits added since it was last read', async () => {
+		const dir = newRepo('merged-unread');
+		commit(dir, { 'a.txt': 'a\n' }, 'Start');
+		git(dir, 'checkout', '--quiet', '-b', 'feature');
+		const h1 = commit(dir, { 'b.txt': 'b\n' }, 'First');
+		const { repo: slug, number: id } = await registerLocalReview(dir, 'feature', 'main');
+		const h2 = commit(dir, { 'c.txt': 'c\n' }, 'Second');
+		git(dir, 'checkout', '--quiet', 'main');
+		git(dir, 'merge', '--quiet', '--no-ff', '--no-edit', 'feature');
+
+		expect(localReview(slug, id).head).toBe(h1);
+		expect(await localHead(slug, id)).toBe(h2);
+		expect((await localFiles(slug, id)).map((f) => f.filename)).toEqual(['b.txt', 'c.txt']);
+		expect((await localCommits(slug, id)).map((c) => c.sha)).toEqual([h1, h2]);
 	});
 });
 
@@ -189,6 +208,8 @@ describe('a local branch whose base is deleted', () => {
 		const first = commit(dir, { 'b.txt': 'b\n' }, 'Work');
 		const { repo: slug, number: id } = await registerLocalReview(dir, 'work', 'main');
 		git(dir, 'branch', '--quiet', '-D', 'main');
+		expect((await registerLocalReview(dir, 'work', 'main')).number).toBe(id);
+		await expect(registerLocalReview(dir, 'work', 'gone-too')).rejects.toThrow(/isn't a branch or commit/);
 
 		expect((await localFiles(slug, id)).map((f) => f.filename)).toEqual(['b.txt']);
 		expect(await localMeta(slug, id)).toEqual({ title: 'work', body: 'Work', head: first, base: root });

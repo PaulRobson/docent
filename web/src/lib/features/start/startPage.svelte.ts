@@ -318,13 +318,17 @@ export class StartPage {
 			.catch(() => {});
 	}
 
-	// Checked on load and every few minutes.
+	// Checked on load and every few minutes. A partial answer, without
+	// GitHub's, updates the ones it has and keeps the rest as last known.
 	#loadStatuses(list: SavedPr[], force = false) {
 		if (!list.length || (!force && Date.now() - this.#statusesAt < 5 * 60_000)) return;
 		this.#statusesAt = Date.now();
 		sendJson('/api/pr-statuses', { prs: list.map(({ owner, repo, number }) => ({ owner, repo, number })) })
-			.then((res) => readOk<{ statuses: PrStatus[] }>(res))
-			.then((r) => (this.statuses = Object.fromEntries(r.statuses.map((st) => [keyOf(st), st]))))
+			.then((res) => readOk<{ statuses: PrStatus[]; partial?: boolean }>(res))
+			.then((r) => {
+				const fresh = Object.fromEntries(r.statuses.map((st) => [keyOf(st), st]));
+				this.statuses = r.partial ? { ...this.statuses, ...fresh } : fresh;
+			})
 			.catch(() => {});
 	}
 

@@ -5,10 +5,9 @@ import { lineSpan } from '../../types.js';
 import { dataDir } from '../../storage/dataDir.server.js';
 import { isLocal } from '../../local/ref.js';
 import { localReview, type LocalReview } from '../../local/localRepos.server.js';
-import { localHead } from '../../local/localGit.server.js';
 import { gh, viewerLogin } from '../../github/gh.server.js';
 import { githubHost } from '../../github/host.server.js';
-import { conversationText, fetchPrFiles } from '../../github/github.server.js';
+import { conversationText, fetchPrFiles, type PrFile } from '../../github/github.server.js';
 import { roundConversation } from '../../github/conversation.server.js';
 import { chatWithTool } from '../../models/modelProvider.server.js';
 import { inLane } from '../../models/lanes.server.js';
@@ -335,16 +334,17 @@ function describeLocation(comment: CommentToPost): string {
 // the rest go in the review's text, since GitHub can only attach inline
 // comments to lines in the diff: those on the PR as a whole lead it, being
 // the reviewer's own word on the PR, and those on expanded lines or a whole
-// file follow the summary.
+// file follow the summary. The PR's files at its head, unless others are given.
 export async function buildReviewPayload(
 	owner: string,
 	repo: string,
 	number: string,
 	event: ReviewEvent | undefined,
 	summary: string,
-	comments: CommentToPost[]
+	comments: CommentToPost[],
+	prFiles?: PrFile[]
 ): Promise<ReviewPayload> {
-	const files = await fetchPrFiles(owner, repo, number);
+	const files = prFiles ?? (await fetchPrFiles(owner, repo, number));
 	const inline: InlineComment[] = [];
 	const lead: string[] = [];
 	const inBody: string[] = [];
@@ -416,29 +416,28 @@ export function reviewMarkdown(review: LocalReview, payload: ReviewPayload): str
 	return `${parts.filter(Boolean).join('\n\n')}\n`;
 }
 
-// What every file saved for a review starts with: its repo, id and branch,
-// the branch made safe for a file name.
-const savedPrefix = (slug: string, id: string, branch: string) => `${slug}-${id}-${branch.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 60)}-`;
+// Where a review's saved files go: a folder of its own.
+const savedDir = (slug: string, id: string) => dataDir('reviews', slug, id);
 
-const SAVED_REST = /^\d{8}-\d{6}(-\d+)?\.md$/;
-
-// `<slug>-<id>-<branch>-<yyyyMMdd-HHmmss>.md`, in local time, with `-2`,
-// `-3`... after the time for another saved in the same second.
-export function reviewFileName(slug: string, id: string, branch: string, at: Date, n = 1): string {
+// `<branch>-<yyyyMMdd-HHmmss>.md`, the branch made safe for a file name and
+// the time local, with `-2`, `-3`... after the time for another saved in
+// the same second.
+export function reviewFileName(branch: string, at: Date, n = 1): string {
 	const pad = (v: number) => String(v).padStart(2, '0');
 	const stamp = `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`;
-	return `${savedPrefix(slug, id, branch)}${stamp}${n > 1 ? `-${n}` : ''}.md`;
+	return `${branch.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 60)}-${stamp}${n > 1 ? `-${n}` : ''}.md`;
 }
 
-// Saves the review to a new file, never over another, and gives its path.
-export async function saveReview(slug: string, id: string, payload: ReviewPayload): Promise<{ url: string }> {
-	const review = { ...localReview(slug, id), head: await localHead(slug, id) };
+// Saves the review, as read at `head`, to a new file, never over another,
+// and gives its path.
+export function saveReview(slug: string, id: string, head: string, payload: ReviewPayload): { url: string } {
+	const review = { ...localReview(slug, id), head };
 	const text = reviewMarkdown(review, payload);
-	const dir = dataDir('reviews');
+	const dir = savedDir(slug, id);
 	mkdirSync(dir, { recursive: true });
 	const at = new Date();
 	for (let n = 1; ; n++) {
-		const file = join(dir, reviewFileName(slug, id, review.branch, at, n));
+		const file = join(dir, reviewFileName(review.branch, at, n));
 		try {
 			writeFileSync(file, text, { flag: 'wx' });
 			return { url: file };
@@ -448,12 +447,13 @@ export async function saveReview(slug: string, id: string, payload: ReviewPayloa
 	}
 }
 
+// Only a registered review's folder is read.
 function savedSince(slug: string, id: string, since: number): string | null {
-	const dir = dataDir('reviews');
+	localReview(slug, id);
+	const dir = savedDir(slug, id);
 	if (!existsSync(dir)) return null;
-	const prefix = savedPrefix(slug, id, localReview(slug, id).branch);
 	const saved = readdirSync(dir)
-		.filter((name) => name.startsWith(prefix) && SAVED_REST.test(name.slice(prefix.length)))
+		.filter((name) => name.endsWith('.md'))
 		.map((name) => ({ file: join(dir, name), at: statSync(join(dir, name)).mtimeMs }))
 		.filter((f) => f.at >= since)
 		.sort((a, b) => b.at - a.at);

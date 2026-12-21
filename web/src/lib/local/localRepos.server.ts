@@ -46,14 +46,15 @@ export interface LocalReview {
 // Registers a review of `branch` against `base` in the repo `path` is in,
 // and gives its ref: the same one each time for the same repo, branch and
 // base. A review already open is given back as it is, even once its branch
-// has been merged and has no commits of its own left.
+// has been merged and has no commits of its own left, or its branch or base
+// deleted.
 export async function registerLocalReview(path: string, branch: string, base: string): Promise<PrRef> {
 	const top = await topLevel(path);
-	const head = await commitOf(top, branch);
-	const baseTip = await commitOf(top, base);
 	const known = knownSlug(top);
 	const existing = known && reviewId(known, branch, base);
 	if (known && existing) return reopen(known, existing);
+	const head = await commitOf(top, branch);
+	const baseTip = await commitOf(top, base);
 	const mergeBase = await liveMergeBase(top, baseTip, head);
 	if (mergeBase === head) throw new Error(`${branch} has no commits beyond where it left ${base}.`);
 	const slug = slugFor(top);

@@ -82,6 +82,15 @@ export async function fetchReviewHead(owner: string, repo: string, number: strin
 	return range?.to ?? fetchPrHeadSha(owner, repo, number);
 }
 
+// The commit a round was reviewed at, and all the PR's files there: its
+// range's end, else the head it was prepared at, else the PR's head now.
+export async function fetchRoundFiles(owner: string, repo: string, number: string, round?: number): Promise<{ head: string; files: PrFile[] }> {
+	const { range, preparedHead } = roundRecord(owner, repo, number, round) as { range?: ReviewRange; preparedHead?: string };
+	const now = await fetchPrHeadSha(owner, repo, number);
+	const head = range?.to ?? preparedHead ?? now;
+	return { head, files: await (head === now ? fetchPrFiles(owner, repo, number) : prFilesAt(owner, repo, number, head)) };
+}
+
 // The PR's files as they were at an earlier commit: what it changed since
 // it left the base branch. Only where it left is asked of GitHub's compare,
 // whose list of files stops at 300.

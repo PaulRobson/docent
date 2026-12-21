@@ -252,7 +252,8 @@ export class ReviewPost {
 			pending,
 			event: draft.event,
 			summary: draft.summaryLeftOut ? '' : draft.summary,
-			comments: draft.comments.filter((c) => c.included && c.body.trim()).map(({ body, path, start, end }) => ({ body, path, start, end }))
+			comments: draft.comments.filter((c) => c.included && c.body.trim()).map(({ body, path, start, end }) => ({ body, path, start, end })),
+			...(this.#session.round !== null ? { round: this.#session.round } : {})
 		});
 	}
 

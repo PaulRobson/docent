@@ -84,11 +84,23 @@ function oneAtATime<T>(id: string, work: () => Promise<T>): Promise<T> {
 	return run;
 }
 
+// Whether the base itself went through `commit`, rather than taking it in
+// by a merge: whether a commit on `tip`'s first-parent history is it or has
+// it as its first parent.
+async function onFirstParents(path: string, commit: string, tip: string): Promise<boolean> {
+	if (commit === tip) return true;
+	const out = await localGit(path, ['rev-list', '--first-parent', '--parents', checkRef(tip), '--not', checkRef(commit)]).catch(
+		failed(`checking whether ${tip.slice(0, 7)} went through ${commit.slice(0, 7)}`)
+	);
+	return out.split('\n').some((line) => line.split(' ')[1] === commit);
+}
+
 // The review's head: its branch's tip, else the head last read, for a
 // branch merged and deleted since. A tip not read before has its
-// merge-base kept, for when the branch is merged; one already merged into
-// the base, as when the branch is moved up to the base after its merge,
-// isn't the review's, and the head last read stands.
+// merge-base kept, for when the branch is merged. One the base went
+// through, as when the branch is moved up to the base after its merge,
+// isn't the review's, and the head last read stands; one merged into the
+// base by a merge commit is, with the merge-base kept last.
 export function localHead(slug: string, id: string): Promise<string> {
 	return oneAtATime(id, async () => {
 		const review = localReview(slug, id);
@@ -96,7 +108,7 @@ export function localHead(slug: string, id: string): Promise<string> {
 		if (!head || head === review.head) return review.head;
 		if (!hasMergeBase(id, head)) {
 			const tip = await resolve(review.path, review.base);
-			if (tip && (await isAncestor(review.path, head, tip))) return review.head;
+			if (tip && (await isAncestor(review.path, head, tip)) && (await onFirstParents(review.path, head, tip))) return review.head;
 			if (tip) await localMergeBase(slug, id, tip, head);
 		}
 		storeHead(id, head);

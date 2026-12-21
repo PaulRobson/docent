@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gh, pull } from '../github/gh.server';
-import { fetchPrConversation, fetchPrMeta, fetchPrStatuses, searchRepoCode } from '../github/github.server';
-import { findReviewSince, reviewFileName, reviewMarkdown, saveReview } from '../features/posting/postReview.server';
+import { fetchFileContentAtRef, fetchPrConversation, fetchPrMeta, fetchPrOldSha, fetchPrStatuses, searchRepoCode } from '../github/github.server';
+import { fetchRoundFiles } from '../github/range.server';
+import { buildReviewPayload, findReviewSince, reviewFileName, reviewMarkdown, saveReview } from '../features/posting/postReview.server';
 import { dataDir } from '../storage/dataDir.server';
+import { changeRecord, keyFor } from '../storage/store.server';
 import { registerLocalReview } from './localRepos.server';
 import { LOCAL_OWNER } from './ref';
 
@@ -99,7 +101,7 @@ describe('a local review on the server', () => {
 	});
 
 	it("gives a local review's status, leaving out one that can't be read, without asking GitHub", async () => {
-		const statuses = await fetchPrStatuses([
+		const { statuses, partial } = await fetchPrStatuses([
 			{ owner: LOCAL_OWNER, repo: 'no-such-repo', number: '999' },
 			{ owner: LOCAL_OWNER, repo: slug, number: id }
 		]);
@@ -119,17 +121,19 @@ describe('a local review on the server', () => {
 				]
 			}
 		]);
+		expect(partial).toBe(false);
 		expect(statuses[0].createdAt < statuses[0].updatedAt).toBe(true);
 		expect(gh).not.toHaveBeenCalled();
 	});
 
-	it("keeps a local review's status when GitHub fails", async () => {
+	it("keeps a local review's status when GitHub fails, marking the answer partial", async () => {
 		vi.mocked(gh).mockRejectedValue(new Error('gh is not signed in'));
-		const statuses = await fetchPrStatuses([
+		const { statuses, partial } = await fetchPrStatuses([
 			{ owner: 'octo', repo: 'app', number: '1' },
 			{ owner: LOCAL_OWNER, repo: slug, number: id }
 		]);
 		expect(statuses.map((s) => s.owner)).toEqual([LOCAL_OWNER]);
+		expect(partial).toBe(true);
 		expect(gh).toHaveBeenCalledTimes(1);
 	});
 
@@ -142,6 +146,12 @@ describe('a local review on the server', () => {
 		expect((await searchRepoCode(LOCAL_OWNER, slug, 'needle', id)).sort()).toEqual(['docs/notes.md', 'src/app.ts']);
 		expect(await searchRepoCode(LOCAL_OWNER, slug, 'haystack', id)).toEqual([]);
 		expect(gh).not.toHaveBeenCalled();
+	});
+
+	it("reads a file's content at a commit: null when it has no such file, and git's failure otherwise", async () => {
+		expect(await fetchFileContentAtRef(LOCAL_OWNER, slug, sha.root, 'src/app.ts')).toBe('export const one = 1;\n');
+		expect(await fetchFileContentAtRef(LOCAL_OWNER, slug, sha.root, 'docs/notes.md')).toBeNull();
+		await expect(fetchFileContentAtRef(LOCAL_OWNER, slug, 'no-such-ref', 'src/app.ts')).rejects.toThrow(/Git failed reading src\/app.ts/);
 	});
 
 	it('writes a saved review as Markdown', () => {
@@ -172,26 +182,61 @@ describe('a local review on the server', () => {
 		);
 	});
 
-	it('names a saved file by repo, id, branch made safe, and time', () => {
+	it('names a saved file by its branch made safe, and the time', () => {
 		const at = new Date(2026, 0, 2, 3, 4, 5);
-		expect(reviewFileName('app', '7', 'feature/odd name*', at)).toBe('app-7-feature-odd-name--20260102-030405.md');
-		expect(reviewFileName('app', '7', 'b', at, 3)).toBe('app-7-b-20260102-030405-3.md');
-		expect(reviewFileName('app', '7', 'x'.repeat(80), at)).toBe(`app-7-${'x'.repeat(60)}-20260102-030405.md`);
+		expect(reviewFileName('feature/odd name*', at)).toBe('feature-odd-name--20260102-030405.md');
+		expect(reviewFileName('b', at, 3)).toBe('b-20260102-030405-3.md');
+		expect(reviewFileName('x'.repeat(80), at)).toBe(`${'x'.repeat(60)}-20260102-030405.md`);
 	});
 
-	it('saves each review to a new file, and finds the newest saved since a time', async () => {
+	it("saves each review to a new file in the review's own folder, and finds the newest saved since a time", async () => {
 		const since = Date.now() - 2000;
 		expect(await findReviewSince(LOCAL_OWNER, slug, id, since)).toBeNull();
-		const first = await saveReview(slug, id, payload);
-		const second = await saveReview(slug, id, { ...payload, event: 'APPROVE' });
+		const first = saveReview(slug, id, sha.first, payload);
+		const second = saveReview(slug, id, sha.last, { ...payload, event: 'APPROVE' });
 		expect(first.url).not.toBe(second.url);
-		expect(dirname(first.url)).toBe(dataDir('reviews'));
-		expect(basename(first.url)).toMatch(new RegExp(`^${slug}-${id}-feature-odd-name-\\d{8}-\\d{6}\\.md$`));
+		expect(dirname(first.url)).toBe(dataDir('reviews', slug, id));
+		expect(basename(first.url)).toMatch(/^feature-odd-name-\d{8}-\d{6}\.md$/);
 		expect(readFileSync(first.url, 'utf8')).toContain('- Outcome: Request changes');
+		expect(readFileSync(first.url, 'utf8')).toContain(`- Head: ${sha.first}`);
 		expect(readFileSync(second.url, 'utf8')).toContain(`- Head: ${sha.last}`);
 		const later = new Date(Date.now() + 1000);
 		utimesSync(second.url, later, later);
 		expect(await findReviewSince(LOCAL_OWNER, slug, id, since)).toBe(second.url);
 		expect(await findReviewSince(LOCAL_OWNER, slug, id, Date.now() + 60_000)).toBeNull();
+
+		git(dir, 'branch', 'other-base', sha.root);
+		const other = await registerLocalReview(dir, 'feature/odd+name', 'other-base');
+		expect(await findReviewSince(LOCAL_OWNER, slug, other.number, since)).toBeNull();
+	});
+
+	it('reads an earlier round at the head it was prepared at, and the latest at its own', async () => {
+		changeRecord(keyFor(LOCAL_OWNER, slug, id), (record) => {
+			record.preparedHead = sha.last;
+			record.rounds = [{ preparedHead: sha.first }];
+		});
+		const earlier = await fetchRoundFiles(LOCAL_OWNER, slug, id, 0);
+		expect(earlier.head).toBe(sha.first);
+		expect(earlier.files.map((f) => f.filename)).toEqual(['src/app.ts']);
+		const latest = await fetchRoundFiles(LOCAL_OWNER, slug, id);
+		expect(latest.head).toBe(sha.last);
+		expect(latest.files.map((f) => f.filename)).toEqual(['docs/notes.md', 'src/app.ts']);
+
+		const onNotes = { path: 'docs/notes.md', body: 'Say where.', start: { side: 'new' as const, line: 1 }, end: { side: 'new' as const, line: 1 } };
+		const built = await buildReviewPayload(LOCAL_OWNER, slug, id, 'COMMENT', '', [onNotes], earlier.files);
+		expect(built.comments).toEqual([]);
+		expect(built.body).toContain('Say where.');
+	});
+
+	it("reads old content where the branch left its base, not at the base's tip", async () => {
+		git(dir, 'checkout', '--quiet', 'main');
+		const tip = commit(dir, { 'src/app.ts': 'export const one = 1;\nexport const moved = true;\n' }, 'Base moves on');
+		git(dir, 'checkout', '--quiet', 'feature/odd+name');
+		// Past the few seconds a PR's fields are kept for, so the base's new tip is read.
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+		expect((await pull(LOCAL_OWNER, slug, id)).base).toBe(tip);
+		vi.restoreAllMocks();
+		expect(await fetchPrOldSha(LOCAL_OWNER, slug, id)).toBe(sha.root);
+		expect(await fetchFileContentAtRef(LOCAL_OWNER, slug, await fetchPrOldSha(LOCAL_OWNER, slug, id), 'src/app.ts')).toBe('export const one = 1;\n');
 	});
 });

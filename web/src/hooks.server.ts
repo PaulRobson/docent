@@ -24,12 +24,10 @@ persistent('unhandled-rejections', () => process.on('unhandledRejection', (err) 
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
-// Routes that read a local repo's code or write what feeds git's arguments.
-const LOCAL_REPO_PATHS = ['/api/pr/_local/', '/api/prs/_local/', '/api/local-'];
-
-// MCP and local repos answer only requests addressed to this machine by
-// name, so a site the browser has open can't reach them by pointing its own
-// domain here. The path is tested as the router reads it, decoded.
+// MCP and the API answer only requests addressed to this machine by name, so
+// a site the browser has open can't reach them, and the reviews and local
+// repos they read, by pointing its own domain here. The path is tested as
+// the router reads it, decoded.
 export const handle: Handle = ({ event, resolve }) => {
 	const path = decodedPath(event.url.pathname);
 	if (path === null) return json({ error: 'invalid path' }, { status: 400 });
@@ -37,7 +35,7 @@ export const handle: Handle = ({ event, resolve }) => {
 	if (path === '/mcp' && !local) {
 		return json({ jsonrpc: '2.0', error: { code: -32000, message: 'Invalid Host' }, id: null }, { status: 403 });
 	}
-	if (!local && LOCAL_REPO_PATHS.some((p) => path.startsWith(p))) return json({ error: 'Invalid Host' }, { status: 403 });
+	if (!local && (path === '/api' || path.startsWith('/api/'))) return json({ error: 'Invalid Host' }, { status: 403 });
 	return resolve(event);
 };
 

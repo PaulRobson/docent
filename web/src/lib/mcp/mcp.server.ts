@@ -3,11 +3,12 @@ import { roundConversation } from '../github/conversation.server.js';
 import { plural } from '../ui/format.js';
 import * as z from 'zod/v4';
 import { finishAgentReview, getReviewContext, resolveReviewer, submitFinding, submitReview } from '../features/panel/agentReviews.server.js';
-import { conversationText, fetchFileContentAtRef, fetchPrBaseSha, fetchPrMeta, searchRepoCode } from '../github/github.server.js';
+import { conversationText, fetchFileContentAtRef, fetchPrOldSha, fetchPrMeta, searchRepoCode } from '../github/github.server.js';
 import { listFiles, prHead, readFile, searchCode } from '../github/repoCache.server.js';
 import { githubHost } from '../github/host.server.js';
 import { numberedFileDiff } from '../github/prDiff.server.js';
 import { fetchReviewFiles, rangeNote } from '../github/range.server.js';
+import { isLocal } from '../local/ref.js';
 
 // Docent over MCP, so a reviewer can run their own agent - any model, any
 // harness - against a PR and have its findings pinned on the code with the
@@ -159,7 +160,7 @@ export function buildServer(): McpServer {
 			try {
 				const { owner, repo, number } = parsePr(pr);
 				if (version !== 'base') return text(await readFile(owner, repo, await prHead(owner, repo, number), path, start_line, end_line));
-				const content = await fetchFileContentAtRef(owner, repo, await fetchPrBaseSha(owner, repo, number), path);
+				const content = await fetchFileContentAtRef(owner, repo, await fetchPrOldSha(owner, repo, number), path);
 				if (content === null) throw new Error(`Couldn't read ${path} at the PR's base.`);
 				return text(content);
 			} catch (err) {
@@ -191,7 +192,7 @@ export function buildServer(): McpServer {
 		'search_code',
 		{
 			description:
-				"Lines matching a regular expression in a directory at the PR's head, with their paths and line numbers. Without a directory it searches the whole repository through GitHub's index instead: plain words rather than a pattern, the default branch rather than the PR, and files rather than lines - for finding where to look, then read_file.",
+				"Lines matching a regular expression in a directory at the PR's head, with their paths and line numbers. Without a directory it searches the whole repository instead, through GitHub's index (the default branch rather than the PR), or for a local branch at its head: plain words rather than a pattern, and files rather than lines - for finding where to look, then read_file.",
 			inputSchema: {
 				pr: prArg,
 				pattern: z.string().describe('An extended regular expression, or plain words without a directory.'),
@@ -211,7 +212,7 @@ export function buildServer(): McpServer {
 				const files = await searchRepoCode(owner, repo, pattern, number).catch(() => []);
 				const found = [
 					changed.length && `Files this PR changes whose names match:\n${changed.join('\n')}`,
-					files.length && `Files mentioning it on the default branch:\n${files.join('\n')}`
+					files.length && `Files mentioning it ${isLocal(owner) ? "at the branch's head" : 'on the default branch'}:\n${files.join('\n')}`
 				].filter(Boolean);
 				return text(found.length ? found.join('\n\n') : 'No files found.');
 			} catch (err) {
