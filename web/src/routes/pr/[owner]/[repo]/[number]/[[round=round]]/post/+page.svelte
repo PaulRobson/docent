@@ -77,7 +77,7 @@
 		const parts = [onLines > 0 && `${plural(onLines, 'comment')} on lines`, inText > 0 && `${inText} in the review’s text`, summary && 'a review body'].filter(
 			(p): p is string => !!p
 		);
-		if (!parts.length) return 'nothing to post yet';
+		if (!parts.length) return local ? 'nothing to save yet' : 'nothing to post yet';
 		return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 	}
 	const hasSummary = $derived(!!draft?.summary.trim() && !draft.summaryLeftOut);
@@ -132,7 +132,7 @@
 		bind:editing={editing[comment.id]}
 		value={comment.body}
 		{readOnly}
-		placeholder="Empty comments aren’t posted."
+		placeholder={local ? 'Empty comments aren’t saved.' : 'Empty comments aren’t posted.'}
 		onchange={(body) => post.setComment(comment.id, { body })}
 	/>
 {/snippet}
@@ -148,8 +148,12 @@
 <main>
 	<div class="head">
 		<div>
-			<h1>Post</h1>
-			{#if !readOnly}<p class="lede">A last look at the review as it will appear on the PR. Reword anything before it goes out.</p>{/if}
+			<h1>{local ? 'Save' : 'Post'}</h1>
+			{#if !readOnly}<p class="lede">
+					{local
+						? 'A last look at the review before it’s saved to a file. Reword anything first.'
+						: 'A last look at the review as it will appear on the PR. Reword anything before it goes out.'}
+				</p>{/if}
 		</div>
 		{#if draft && !done && !(post.stale && !readOnly)}
 			{#if post.prepareStatus.pending}
@@ -181,10 +185,11 @@
 				<p>
 					{#if post.candidates.length}
 						Put the {plural(counts.yours, 'comment')} of yours and {counts.panel}
-						{counts.panel === 1 ? 'finding' : 'findings'} from the panel you’ve kept into one review. Comments making the same point are merged, and anything already
-						said on the PR is set aside.
+						{counts.panel === 1 ? 'finding' : 'findings'} from the panel you’ve kept into one review. Comments making the same point are merged{local
+							? ''
+							: ', and anything already said on the PR is set aside'}.
 					{:else}
-						Nothing is kept in Wrap up. You can still prepare a review to approve, or to post a summary on its own.
+						Nothing is kept in Wrap up. You can still prepare a review to approve, or to {local ? 'save' : 'post'} a summary on its own.
 					{/if}
 				</p>
 				<div>
@@ -193,8 +198,10 @@
 					{:else}
 						<button class="btn primary big" onclick={() => post.prepare()}>Prepare the review</button>
 						{#if !session.record.completedAt}
-							<button class="btn big" title="Finish this review without posting a review to GitHub" onclick={() => post.setComplete(true)}
-								>Done without posting</button
+							<button
+								class="btn big"
+								title={local ? 'Finish this review without saving it to a file' : 'Finish this review without posting a review to GitHub'}
+								onclick={() => post.setComplete(true)}>Done without posting</button
 							>
 						{/if}
 					{/if}
@@ -333,8 +340,10 @@
 					<div class="actions">
 						<span class="faint grow">{tally(keptInline, keptInBody, hasSummary)}</span>
 						{#if !session.record.completedAt}
-							<button class="link" title="Finish this review without posting a review to GitHub" onclick={() => post.setComplete(true)}
-								>Done without posting</button
+							<button
+								class="link"
+								title={local ? 'Finish this review without saving it to a file' : 'Finish this review without posting a review to GitHub'}
+								onclick={() => post.setComplete(true)}>Done without posting</button
 							>
 						{/if}
 						{#if !local}

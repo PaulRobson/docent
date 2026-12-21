@@ -147,7 +147,8 @@
 	}
 
 	function loadOld(): Promise<void> {
-		loadingOld ??= fetch(`${prUrl(prRef)}/old-content?path=${encodeURIComponent(file.previous_filename ?? file.filename)}`)
+		const round = session.round === null ? '' : `&round=${session.round}`;
+		loadingOld ??= fetch(`${prUrl(prRef)}/old-content?path=${encodeURIComponent(file.previous_filename ?? file.filename)}${round}`)
 			.then((res) => (res.ok ? res.json() : { content: null }))
 			.then((data: { content: string | null }) => {
 				oldLines = fileLines(data.content ?? '');

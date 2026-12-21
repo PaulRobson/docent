@@ -228,6 +228,21 @@ describe('a local review on the server', () => {
 		expect(built.body).toContain('Say where.');
 	});
 
+	it('saves the latest round against the head its page shows, not the one it was prepared at', async () => {
+		changeRecord(keyFor(LOCAL_OWNER, slug, id), (record) => {
+			record.preparedHead = sha.first;
+			delete record.rounds;
+		});
+		const latest = await fetchRoundFiles(LOCAL_OWNER, slug, id);
+		expect(latest.head).toBe(sha.last);
+		expect(latest.files.map((f) => f.filename)).toEqual(['docs/notes.md', 'src/app.ts']);
+
+		const onNotes = { path: 'docs/notes.md', body: 'Say where.', start: { side: 'new' as const, line: 1 }, end: { side: 'new' as const, line: 1 } };
+		const built = await buildReviewPayload(LOCAL_OWNER, slug, id, 'COMMENT', '', [onNotes], latest.files);
+		expect(built.comments).toEqual([{ path: 'docs/notes.md', body: 'Say where.', line: 1, side: 'RIGHT' }]);
+		expect(readFileSync(saveReview(slug, id, latest.head, built).url, 'utf8')).toContain(`- Head: ${sha.last}`);
+	});
+
 	it("reads old content where the branch left its base, not at the base's tip", async () => {
 		git(dir, 'checkout', '--quiet', 'main');
 		const tip = commit(dir, { 'src/app.ts': 'export const one = 1;\nexport const moved = true;\n' }, 'Base moves on');
@@ -238,5 +253,19 @@ describe('a local review on the server', () => {
 		vi.restoreAllMocks();
 		expect(await fetchPrOldSha(LOCAL_OWNER, slug, id)).toBe(sha.root);
 		expect(await fetchFileContentAtRef(LOCAL_OWNER, slug, await fetchPrOldSha(LOCAL_OWNER, slug, id), 'src/app.ts')).toBe('export const one = 1;\n');
+	});
+
+	it("reads an earlier round's old content where the head it was reviewed at left the base", async () => {
+		const tip = git(dir, 'rev-parse', 'main');
+		git(dir, 'merge', '--quiet', '--no-edit', '-X', 'ours', 'main');
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000);
+		expect((await pull(LOCAL_OWNER, slug, id)).head).not.toBe(sha.last);
+		vi.restoreAllMocks();
+		changeRecord(keyFor(LOCAL_OWNER, slug, id), (record) => {
+			record.rounds = [{ preparedHead: sha.last }];
+		});
+		expect(await fetchPrOldSha(LOCAL_OWNER, slug, id)).toBe(tip);
+		expect(await fetchPrOldSha(LOCAL_OWNER, slug, id, 0)).toBe(sha.root);
+		expect(await fetchFileContentAtRef(LOCAL_OWNER, slug, await fetchPrOldSha(LOCAL_OWNER, slug, id, 0), 'src/app.ts')).toBe('export const one = 1;\n');
 	});
 });

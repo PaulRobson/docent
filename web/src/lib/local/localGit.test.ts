@@ -173,6 +173,12 @@ describe('a local branch', () => {
 		expect((await registerLocalReview(dir, 'feature', 'main')).number).toBe(id);
 		expect(localReview(slug, id).head).toBe(sha.last);
 
+		git(dir, 'checkout', '--quiet', 'main');
+		commit(dir, { 'base.txt': 'base moved on again\n' }, 'Base moves on again');
+		git(dir, 'branch', '--force', 'feature', 'main');
+		expect(await localHead(slug, id)).toBe(sha.last);
+		expect(await localFiles(slug, id)).toEqual(files);
+
 		git(dir, 'branch', '--quiet', '-D', 'feature');
 		expect(await localHead(slug, id)).toBe(sha.last);
 		expect(localReview(slug, id).head).toBe(sha.last);
@@ -192,6 +198,24 @@ describe('a local branch merged into its base by a merge commit before it was re
 		const h2 = commit(dir, { 'c.txt': 'c\n' }, 'Second');
 		git(dir, 'checkout', '--quiet', 'main');
 		git(dir, 'merge', '--quiet', '--no-ff', '--no-edit', 'feature');
+
+		expect(localReview(slug, id).head).toBe(h1);
+		expect(await localHead(slug, id)).toBe(h2);
+		expect((await localFiles(slug, id)).map((f) => f.filename)).toEqual(['b.txt', 'c.txt']);
+		expect((await localCommits(slug, id)).map((c) => c.sha)).toEqual([h1, h2]);
+	});
+});
+
+describe('a local branch its base was fast-forwarded to before it was read again', () => {
+	it('takes the commits added since it was last read', async () => {
+		const dir = newRepo('fast-forwarded-unread');
+		commit(dir, { 'a.txt': 'a\n' }, 'Start');
+		git(dir, 'checkout', '--quiet', '-b', 'feature');
+		const h1 = commit(dir, { 'b.txt': 'b\n' }, 'First');
+		const { repo: slug, number: id } = await registerLocalReview(dir, 'feature', 'main');
+		const h2 = commit(dir, { 'c.txt': 'c\n' }, 'Second');
+		git(dir, 'checkout', '--quiet', 'main');
+		git(dir, 'merge', '--quiet', '--ff-only', 'feature');
 
 		expect(localReview(slug, id).head).toBe(h1);
 		expect(await localHead(slug, id)).toBe(h2);

@@ -26,10 +26,10 @@
 
 <TopBar />
 {#if session.loading}
-	<p class="status faint">Loading the PR…</p>
+	<p class="status faint">Loading the {session.local ? 'branch' : 'PR'}…</p>
 {:else if session.error}
 	<div class="status">
-		<p>Couldn't open this PR: {session.error}</p>
+		<p>Couldn't open this {session.local ? 'branch' : 'PR'}: {session.error}</p>
 		<a class="btn" href="/">Back to your reviews</a>
 	</div>
 {:else if session.switchingRound}

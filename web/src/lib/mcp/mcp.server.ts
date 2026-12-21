@@ -158,9 +158,9 @@ export function buildServer(): McpServer {
 		},
 		async ({ pr, path, version, start_line, end_line }) => {
 			try {
-				const { owner, repo, number } = parsePr(pr);
+				const { owner, repo, number, round } = parsePr(pr);
 				if (version !== 'base') return text(await readFile(owner, repo, await prHead(owner, repo, number), path, start_line, end_line));
-				const content = await fetchFileContentAtRef(owner, repo, await fetchPrOldSha(owner, repo, number), path);
+				const content = await fetchFileContentAtRef(owner, repo, await fetchPrOldSha(owner, repo, number, round), path);
 				if (content === null) throw new Error(`Couldn't read ${path} at the PR's base.`);
 				return text(content);
 			} catch (err) {

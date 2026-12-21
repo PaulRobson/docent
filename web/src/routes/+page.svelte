@@ -40,7 +40,6 @@
 
 	async function openLocal(e: SubmitEvent) {
 		e.preventDefault();
-		if (!local.repo) return local.read();
 		const href = await local.open();
 		if (href) goto(href);
 	}
@@ -112,7 +111,12 @@
 					aria-label="Repo path"
 					aria-invalid={local.error ? 'true' : undefined}
 					oninput={() => local.typed()}
-					onchange={() => local.read()}
+					onblur={() => local.read({ again: true })}
+					onkeydown={(e) => {
+						if (e.key !== 'Enter') return;
+						e.preventDefault();
+						local.read({ again: true });
+					}}
 					disabled={page.localWaiting}
 				/>
 			</div>

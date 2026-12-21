@@ -19,7 +19,11 @@
 	];
 
 	// A local branch has no review conversation; the step still runs, with nothing to read.
-	const steps = $derived(session.local ? STEPS.filter((s) => s.step !== 'conversation') : STEPS);
+	const steps = $derived(
+		session.local
+			? STEPS.filter((s) => s.step !== 'conversation').map((s) => (s.step === 'slices' ? { ...s, label: 'Breaking the branch into slices' } : s))
+			: STEPS
+	);
 	const generation = $derived(session.generation);
 	const failed = $derived(generation?.status === 'failed');
 	const stopped = $derived(generation?.status === 'stopped');
@@ -55,7 +59,7 @@
 		<ol>
 			<li>
 				<StateMark state="done" size={18} />
-				<span>Fetched the PR and its {plural(session.files.length, 'file')}</span>
+				<span>Fetched the {session.local ? 'branch' : 'PR'} and its {plural(session.files.length, 'file')}</span>
 			</li>
 			{#each steps as { step, label } (step)}
 				{@const state = generation?.steps[step]}

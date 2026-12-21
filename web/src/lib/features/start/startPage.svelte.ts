@@ -117,31 +117,36 @@ export class LocalBranchForm {
 
 	typed() {
 		clearTimeout(this.#timer);
+		if (!this.path.trim()) this.error = null;
 		this.#timer = setTimeout(() => this.read(), 500);
 	}
 
-	// Reads the repo at the path, unless it's the one already read. The last
-	// path asked for wins.
-	async read() {
+	// Reads the repo at the path, unless it's the one already read; `again`
+	// reads it anyway, for branches made or deleted since, keeping the
+	// branch and base picked while they're still there. The last path asked
+	// for wins.
+	async read({ again = false } = {}) {
 		clearTimeout(this.#timer);
 		const path = this.path.trim();
-		if (path === this.#read) return;
+		const same = path === this.#read;
+		if (same && !again) return;
 		this.#read = path;
 		const turn = ++this.#turn;
-		this.repo = null;
+		if (!same || !path) this.repo = null;
 		this.error = null;
-		this.reading = !!path;
+		this.reading = !!path && !this.repo;
 		if (!path) return;
 		try {
 			const repo = await readOk<LocalRepo>(await sendJson('/api/local-repo', { path }));
 			if (turn !== this.#turn) return;
+			const kept = (picked: string, otherwise: string | null) => (this.repo && repo.branches.includes(picked) ? picked : (otherwise ?? repo.branches[0] ?? ''));
+			this.branch = kept(this.branch, repo.current);
+			this.base = kept(this.base, repo.defaultBase);
 			this.repo = repo;
-			this.branch = repo.current ?? repo.branches[0] ?? '';
-			this.base = repo.defaultBase ?? repo.branches[0] ?? '';
 		} catch (err) {
 			if (turn !== this.#turn) return;
+			this.repo = null;
 			this.error = (err as Error).message;
-			this.#read = '';
 		} finally {
 			if (turn === this.#turn) this.reading = false;
 		}
@@ -664,7 +669,7 @@ export class StartPage {
 		if (isGenerating(generation) && generation?.steps.summary.status !== 'done') return { label: 'Preparing', tone: 'working' };
 		if (generation?.status === 'failed') return { label: 'Preparing failed', tone: 'bad' };
 		if (generation?.status === 'stopped' && !r.summary) return { label: 'Stopped', tone: 'quiet' };
-		if (r.completedAt) return { label: r.review?.posted ? 'Posted' : 'Done', tone: 'done' };
+		if (r.completedAt) return { label: r.review?.posted ? (isLocal(pr.owner) ? 'Saved' : 'Posted') : 'Done', tone: 'done' };
 		if (r.review?.posted?.pending) return { label: 'Pending on GitHub', tone: 'going' };
 		// The editor checking what the reviewers found is part of reviewing.
 		if (latest && (this.panelFor(pr)?.running || this.#checking(pr))) return { label: 'Reviewing', tone: 'working' };

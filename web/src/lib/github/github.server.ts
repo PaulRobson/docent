@@ -4,9 +4,10 @@ import { gh, mergeBase, pull } from './gh.server.js';
 import { isLocal } from '../local/ref.js';
 import { localRepo, localReview } from '../local/localRepos.server.js';
 import { checkRef, localCommits, localFileAt, localFiles, localGit, localHead, localMergeBase } from '../local/localGit.server.js';
+import { roundRecord } from '../storage/rounds.server.js';
 
 export type { PrFile, PrMeta } from '../types.js';
-import type { PrFile, PrMeta } from '../types.js';
+import type { PrFile, PrMeta, ReviewRange } from '../types.js';
 
 export async function fetchPrFiles(owner: string, repo: string, number: string): Promise<PrFile[]> {
 	if (isLocal(owner)) return localFiles(repo, number);
@@ -193,10 +194,13 @@ export async function fetchPrBaseSha(owner: string, repo: string, number: string
 }
 
 // The commit the PR's old content is read at: GitHub's base, or for a local
-// branch where its head left the base, as its diff starts there.
-export async function fetchPrOldSha(owner: string, repo: string, number: string): Promise<string> {
+// branch where its head left the base, as its diff starts there. An earlier
+// round of a local branch reads where the head it was reviewed at left it.
+export async function fetchPrOldSha(owner: string, repo: string, number: string, round?: number): Promise<string> {
 	const { base, head } = await pull(owner, repo, number);
-	return isLocal(owner) ? localMergeBase(repo, number, base, head) : base;
+	if (!isLocal(owner)) return base;
+	const earlier = round === undefined ? undefined : (roundRecord(owner, repo, number, round) as { range?: ReviewRange; preparedHead?: string });
+	return localMergeBase(repo, number, base, earlier?.range?.to ?? earlier?.preparedHead ?? head);
 }
 
 export async function fetchPrHeadSha(owner: string, repo: string, number: string): Promise<string> {
