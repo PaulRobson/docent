@@ -9,7 +9,8 @@ import { isLocal } from '$lib/local/ref.js';
 // With dryRun, returns exactly what would be sent without sending it. With
 // pending, the review is left for the reviewer to submit on GitHub. A local
 // branch's review is saved to a file instead, as read in the round it's
-// from (the latest unless `round` says), and its path given as `url`.
+// from (the latest unless `round` says), at the `head` the page showed
+// for the latest round, and its path given as `url`.
 export const POST: RequestHandler = async ({ params: { owner, repo, number }, request, url }) => {
 	const body = await bodyOf(request);
 	const event = body.event as ReviewEvent | undefined;
@@ -23,7 +24,8 @@ export const POST: RequestHandler = async ({ params: { owner, repo, number }, re
 	if (local && !body.dryRun && !fromThisApp(request, url)) return forbidden('A review can only be saved from Docent on this machine.');
 	try {
 		const summary = typeof body.summary === 'string' ? body.summary : '';
-		const reviewed = local ? await fetchRoundFiles(owner, repo, number, round) : undefined;
+		const shown = round === undefined && typeof body.head === 'string' && /^[0-9a-f]{40}$/.test(body.head) ? body.head : undefined;
+		const reviewed = local ? await fetchRoundFiles(owner, repo, number, round, shown) : undefined;
 		const payload = await buildReviewPayload(owner, repo, number, local || body.pending !== true ? event : undefined, summary, comments, reviewed?.files);
 		// Approving can set off auto-merge: asked again here, as it may have
 		// been turned on since the page loaded.

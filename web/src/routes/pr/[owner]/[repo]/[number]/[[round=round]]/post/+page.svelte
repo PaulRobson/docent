@@ -173,7 +173,7 @@
 	     nothing left to raise. -->
 	{#if session.record.completedAt && !draft?.posted}
 		<div class="posted" role="status">
-			<span class="grow">Done without posting.</span>
+			<span class="grow">{local ? 'Done without saving.' : 'Done without posting.'}</span>
 			<button class="btn" onclick={() => post.setComplete(false)}>Reopen</button>
 		</div>
 	{/if}
@@ -200,7 +200,7 @@
 							<button
 								class="btn big"
 								title={local ? 'Finish this review without saving it to a file' : 'Finish this review without posting a review to GitHub'}
-								onclick={() => post.setComplete(true)}>Done without posting</button
+								onclick={() => post.setComplete(true)}>{local ? 'Done without saving' : 'Done without posting'}</button
 							>
 						{/if}
 					{/if}
@@ -342,7 +342,7 @@
 							<button
 								class="link"
 								title={local ? 'Finish this review without saving it to a file' : 'Finish this review without posting a review to GitHub'}
-								onclick={() => post.setComplete(true)}>Done without posting</button
+								onclick={() => post.setComplete(true)}>{local ? 'Done without saving' : 'Done without posting'}</button
 							>
 						{/if}
 						{#if !local}

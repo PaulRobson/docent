@@ -24,14 +24,18 @@ const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 // preflight, and a domain rebound to this machine brings its own Host and
 // Origin. The Origin's protocol isn't compared: the built server takes its
 // own as https unless told otherwise, while the page is served over http.
+// Its port is, each URL's default port coming from its own protocol.
 export function fromThisApp(request: Request, url: URL): boolean {
 	if (!LOCAL_HOSTS.includes(url.hostname)) return false;
 	try {
-		return new URL(request.headers.get('origin') ?? '').host === url.host;
+		const origin = new URL(request.headers.get('origin') ?? '');
+		return origin.hostname === url.hostname && portOf(origin) === portOf(url);
 	} catch {
 		return false;
 	}
 }
+
+const portOf = (u: URL) => u.port || { 'http:': '80', 'https:': '443' }[u.protocol] || '';
 
 // A failure from GitHub or a model, reported to the page.
 export const failed = (err: unknown) => json({ error: (err as Error).message }, { status: 502 });

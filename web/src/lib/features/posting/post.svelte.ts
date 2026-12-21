@@ -253,7 +253,7 @@ export class ReviewPost {
 			event: draft.event,
 			summary: draft.summaryLeftOut ? '' : draft.summary,
 			comments: draft.comments.filter((c) => c.included && c.body.trim()).map(({ body, path, start, end }) => ({ body, path, start, end })),
-			...(this.#session.round !== null ? { round: this.#session.round } : {})
+			...(this.#session.round !== null ? { round: this.#session.round } : this.#session.meta?.head ? { head: this.#session.meta.head } : {})
 		});
 	}
 

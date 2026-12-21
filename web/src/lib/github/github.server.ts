@@ -195,12 +195,13 @@ export async function fetchPrBaseSha(owner: string, repo: string, number: string
 
 // The commit the PR's old content is read at: GitHub's base, or for a local
 // branch where its head left the base, as its diff starts there. An earlier
-// round of a local branch reads where the head it was reviewed at left it.
+// round of a local branch reads where the head it was reviewed at left it,
+// and a round of some commits where its last commit left it.
 export async function fetchPrOldSha(owner: string, repo: string, number: string, round?: number): Promise<string> {
 	const { base, head } = await pull(owner, repo, number);
 	if (!isLocal(owner)) return base;
-	const earlier = round === undefined ? undefined : (roundRecord(owner, repo, number, round) as { range?: ReviewRange; preparedHead?: string });
-	return localMergeBase(repo, number, base, earlier?.range?.to ?? earlier?.preparedHead ?? head);
+	const { range, preparedHead } = roundRecord(owner, repo, number, round) as { range?: ReviewRange; preparedHead?: string };
+	return localMergeBase(repo, number, base, range?.to ?? (round === undefined ? head : (preparedHead ?? head)));
 }
 
 export async function fetchPrHeadSha(owner: string, repo: string, number: string): Promise<string> {

@@ -93,13 +93,31 @@ async function onFirstParents(path: string, commit: string, tip: string): Promis
 	return out.split('\n').includes(commit);
 }
 
+// Whether work on the branch moved it to `commit`, by the newest entry for
+// it in the branch's reflog: a commit, merge, rebase and the like did; a
+// reset, a fast-forward or the branch made again moved it onto other work.
+// Undefined when the reflog doesn't say: none kept, the entry expired, or
+// the branch isn't a local one.
+async function movedByWork(path: string, branch: string, commit: string): Promise<boolean | undefined> {
+	const out = await localGit(path, ['reflog', 'show', '--format=%H%x00%gs', `refs/heads/${checkRef(branch)}`, '--']).catch(() => '');
+	const subject = out
+		.split('\n')
+		.map((line) => line.split('\0'))
+		.find(([sha]) => sha === commit)?.[1];
+	if (subject === undefined) return undefined;
+	if (/^(reset:|branch: (Reset to|Created from)|checkout:|pull --rebase)/.test(subject) || /^(merge|pull)\b[^:]*: Fast-forward/.test(subject)) return false;
+	if (/^(commit|cherry-pick|revert|am|rebase|merge|pull)\b/.test(subject)) return true;
+	return undefined;
+}
+
 // The review's head: its branch's tip, else the head last read, for a
 // branch merged and deleted since. A tip not read before has its
 // merge-base kept, for when the branch is merged. One already in the base
-// is the review's only when it carries on from the head last read along
-// its first parents, as a fast-forward or the branch's own merged tip does;
-// otherwise, as when the branch is moved onto a merge of it into the base,
-// the head last read stands.
+// is the review's when the branch's reflog shows work on the branch put it
+// there, and not when it shows the branch was moved onto the base's work;
+// then the head last read stands. Without a reflog entry for it, it's the
+// review's when it carries on from the head last read along its first
+// parents.
 export function localHead(slug: string, id: string): Promise<string> {
 	return oneAtATime(id, async () => {
 		const review = localReview(slug, id);
@@ -107,7 +125,12 @@ export function localHead(slug: string, id: string): Promise<string> {
 		if (!head || head === review.head) return review.head;
 		if (!hasMergeBase(id, head)) {
 			const tip = await resolve(review.path, review.base);
-			if (tip && (await isAncestor(review.path, head, tip)) && !(await onFirstParents(review.path, review.head, head))) return review.head;
+			if (
+				tip &&
+				(await isAncestor(review.path, head, tip)) &&
+				!((await movedByWork(review.path, review.branch, head)) ?? (await onFirstParents(review.path, review.head, head)))
+			)
+				return review.head;
 			if (tip) await localMergeBase(slug, id, tip, head);
 		}
 		storeHead(id, head);

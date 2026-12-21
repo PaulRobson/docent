@@ -118,9 +118,14 @@ export function storeMergeBase(id: string | number, commit: string, mergeBase: s
 	db.prepare('INSERT OR REPLACE INTO local_merge_bases (review_id, commit_sha, merge_base) VALUES (?, ?, ?)').run(Number(id), commit, mergeBase);
 }
 
-// The merge-base stored for `commit`, else the one stored last for the review.
+// The merge-base stored for `commit`, else the one stored for the head last
+// read, else the one stored last for the review. The head comes before the
+// last stored, which may be an earlier round's.
 export function storedMergeBase(id: string | number, commit: string): string | undefined {
 	const row = (db.prepare('SELECT merge_base FROM local_merge_bases WHERE review_id = ? AND commit_sha = ?').get(Number(id), commit) ??
+		db
+			.prepare('SELECT m.merge_base FROM local_merge_bases m JOIN local_reviews v ON v.id = m.review_id AND v.head = m.commit_sha WHERE v.id = ?')
+			.get(Number(id)) ??
 		db.prepare('SELECT merge_base FROM local_merge_bases WHERE review_id = ? ORDER BY rowid DESC LIMIT 1').get(Number(id))) as
 		{ merge_base: string } | undefined;
 	return row?.merge_base;

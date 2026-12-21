@@ -83,13 +83,13 @@ export async function fetchReviewHead(owner: string, repo: string, number: strin
 }
 
 // The commit a round was reviewed at, and all the PR's files there: its
-// range's end, else for the latest round the PR's head now, as its page
-// shows it, and for an earlier one the head it was prepared at.
-export async function fetchRoundFiles(owner: string, repo: string, number: string, round?: number): Promise<{ head: string; files: PrFile[] }> {
+// range's end, else for the latest round the head its page showed (`shown`,
+// when it says) or the PR's head now, and for an earlier one the head it
+// was prepared at.
+export async function fetchRoundFiles(owner: string, repo: string, number: string, round?: number, shown?: string): Promise<{ head: string; files: PrFile[] }> {
 	const { range, preparedHead } = roundRecord(owner, repo, number, round) as { range?: ReviewRange; preparedHead?: string };
 	const now = await fetchPrHeadSha(owner, repo, number);
-	if (round === undefined) return { head: range?.to ?? now, files: await fetchReviewFiles(owner, repo, number, undefined, { whole: true }) };
-	const head = range?.to ?? preparedHead ?? now;
+	const head = range?.to ?? (round === undefined ? (shown ?? now) : (preparedHead ?? now));
 	return { head, files: await (head === now ? fetchPrFiles(owner, repo, number) : prFilesAt(owner, repo, number, head)) };
 }
 

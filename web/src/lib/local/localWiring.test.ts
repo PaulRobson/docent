@@ -268,4 +268,35 @@ describe('a local review on the server', () => {
 		expect(await fetchPrOldSha(LOCAL_OWNER, slug, id, 0)).toBe(sha.root);
 		expect(await fetchFileContentAtRef(LOCAL_OWNER, slug, await fetchPrOldSha(LOCAL_OWNER, slug, id, 0), 'src/app.ts')).toBe('export const one = 1;\n');
 	});
+
+	it("reads the latest round's old content where its range's last commit left the base", async () => {
+		const tip = git(dir, 'rev-parse', 'main');
+		changeRecord(keyFor(LOCAL_OWNER, slug, id), (record) => {
+			record.range = { after: sha.first, to: sha.last };
+		});
+		expect(await fetchPrOldSha(LOCAL_OWNER, slug, id)).toBe(sha.root);
+		changeRecord(keyFor(LOCAL_OWNER, slug, id), (record) => {
+			delete record.range;
+		});
+		expect(await fetchPrOldSha(LOCAL_OWNER, slug, id)).toBe(tip);
+	});
+
+	it('saves the latest round at the head the page showed, though the branch has moved on since', async () => {
+		const shown = git(dir, 'rev-parse', 'HEAD');
+		const later = commit(dir, { 'docs/late.md': 'late\n' }, 'Late');
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 180_000);
+		expect((await pull(LOCAL_OWNER, slug, id)).head).toBe(later);
+		vi.restoreAllMocks();
+
+		expect((await fetchRoundFiles(LOCAL_OWNER, slug, id)).head).toBe(later);
+		const round = await fetchRoundFiles(LOCAL_OWNER, slug, id, undefined, shown);
+		expect(round.head).toBe(shown);
+		expect(round.files.map((f) => f.filename)).not.toContain('docs/late.md');
+
+		const onLate = { path: 'docs/late.md', body: 'Too late.', start: { side: 'new' as const, line: 1 }, end: { side: 'new' as const, line: 1 } };
+		const built = await buildReviewPayload(LOCAL_OWNER, slug, id, 'COMMENT', '', [onLate], round.files);
+		expect(built.comments).toEqual([]);
+		expect(built.body).toContain('Too late.');
+		expect(readFileSync(saveReview(slug, id, round.head, built).url, 'utf8')).toContain(`- Head: ${shown}`);
+	});
 });

@@ -16,7 +16,7 @@ import {
 	localMergeBase,
 	localMeta
 } from './localGit.server';
-import { localRepo, localReview, registerLocalReview } from './localRepos.server';
+import { localRepo, localReview, registerLocalReview, storedMergeBase, storeHead, storeMergeBase } from './localRepos.server';
 import { LOCAL_OWNER } from './ref';
 
 // A database of its own: another test file's process writing the shared one
@@ -221,6 +221,54 @@ describe('a local branch its base was fast-forwarded to before it was read again
 		expect(await localHead(slug, id)).toBe(h2);
 		expect((await localFiles(slug, id)).map((f) => f.filename)).toEqual(['b.txt', 'c.txt']);
 		expect((await localCommits(slug, id)).map((c) => c.sha)).toEqual([h1, h2]);
+	});
+});
+
+describe('a local branch moved onto its base after the base took it in', () => {
+	// The base fast-forwarded to the branch's head, then moved on; the
+	// branch is then moved up to the base, which the graph alone can't tell
+	// from the branch's own work.
+	async function mergedThenMovedOn(name: string) {
+		const dir = newRepo(name);
+		commit(dir, { 'a.txt': 'a\n' }, 'Start');
+		git(dir, 'checkout', '--quiet', '-b', 'feature');
+		const h1 = commit(dir, { 'b.txt': 'b\n' }, 'First');
+		const { repo: slug, number: id } = await registerLocalReview(dir, 'feature', 'main');
+		git(dir, 'checkout', '--quiet', 'main');
+		git(dir, 'merge', '--quiet', '--ff-only', 'feature');
+		commit(dir, { 'c.txt': 'c\n' }, 'Base work');
+		commit(dir, { 'd.txt': 'd\n' }, 'More base work');
+		return { dir, slug, id, h1 };
+	}
+
+	it('keeps the head last read when the branch is fast-forwarded by a merge of the base', async () => {
+		const { dir, slug, id, h1 } = await mergedThenMovedOn('moved-by-merge');
+		git(dir, 'checkout', '--quiet', 'feature');
+		git(dir, 'merge', '--quiet', 'main');
+		expect(await localHead(slug, id)).toBe(h1);
+		expect((await localFiles(slug, id)).map((f) => f.filename)).toEqual(['b.txt']);
+	});
+
+	it('keeps the head last read when the branch is moved by force', async () => {
+		const { dir, slug, id, h1 } = await mergedThenMovedOn('moved-by-force');
+		git(dir, 'branch', '--force', 'feature', 'main');
+		expect(await localHead(slug, id)).toBe(h1);
+		expect((await localFiles(slug, id)).map((f) => f.filename)).toEqual(['b.txt']);
+	});
+});
+
+describe('a merge-base for a commit with none stored', () => {
+	it("is the head last read's, not one stored later for an earlier commit", async () => {
+		const dir = newRepo('fallback');
+		const root = commit(dir, { 'a.txt': 'a\n' }, 'Start');
+		git(dir, 'checkout', '--quiet', '-b', 'feature');
+		const head = commit(dir, { 'b.txt': 'b\n' }, 'Work');
+		const { number: id } = await registerLocalReview(dir, 'feature', 'main');
+		storeMergeBase(id, 'e'.repeat(40), 'f'.repeat(40));
+		expect(storedMergeBase(id, 'd'.repeat(40))).toBe(root);
+		storeHead(id, 'c'.repeat(40));
+		expect(storedMergeBase(id, 'd'.repeat(40))).toBe('f'.repeat(40));
+		storeHead(id, head);
 	});
 });
 
