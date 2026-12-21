@@ -27,8 +27,11 @@ export interface PrMeta {
 	// The PR's latest commit.
 	head?: string;
 	author?: string;
+	// Empty for a local branch.
 	htmlUrl: string;
 	body: string | null;
+	// A local branch's, with the base it's reviewed against and its repo's folder.
+	local?: { branch: string; base: string; path: string };
 }
 
 export interface LineRef {

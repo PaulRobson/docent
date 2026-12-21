@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { persistent } from '../storage/persistent.server.js';
 import type { AutoMerge } from '../types.js';
+import { isLocal } from '../local/ref.js';
+import { localMergeBase, localMeta } from '../local/localGit.server.js';
 
 // GitHub through the gh CLI, signed in as the reviewer. Its answers - a big
 // PR's files with their patches, say - can run well past Node's 1MB default
@@ -26,7 +28,8 @@ export interface Pull {
 
 // A PR's own fields - its title, author, and the commits it starts and ends
 // at - read once for everything that asks within a few seconds, as reading
-// one round's files asks for both its ends.
+// one round's files asks for both its ends. A local branch's has no author,
+// address or auto-merge.
 const pulls = persistent('gh.pulls', () => new Map<string, { at: number; pull: Promise<Pull> }>());
 
 export function pull(owner: string, repo: string, number: string): Promise<Pull> {
@@ -35,14 +38,17 @@ export function pull(owner: string, repo: string, number: string): Promise<Pull>
 	if (held && Date.now() - held.at < 5_000) return held.pull;
 	const fields =
 		'{title: .title, body: .body, htmlUrl: .html_url, author: .user.login, head: .head.sha, base: .base.sha, autoMerge: (.auto_merge | if . == null then null else {by: .enabled_by.login, method: .merge_method} end)}';
-	const read = gh(['api', `repos/${owner}/${repo}/pulls/${number}`, '--jq', fields]).then((out) => JSON.parse(out) as Pull);
+	const read = isLocal(owner)
+		? localMeta(repo, number).then(({ title, body, head, base }): Pull => ({ title, body, htmlUrl: '', head, base, autoMerge: null }))
+		: gh(['api', `repos/${owner}/${repo}/pulls/${number}`, '--jq', fields]).then((out) => JSON.parse(out) as Pull);
 	pulls.set(key, { at: Date.now(), pull: read });
 	read.catch(() => pulls.delete(key));
 	return read;
 }
 
 // Where `head` left `base`: what a PR's diff is measured from.
-export async function mergeBase(owner: string, repo: string, base: string, head: string): Promise<string> {
+export async function mergeBase(owner: string, repo: string, number: string, base: string, head: string): Promise<string> {
+	if (isLocal(owner)) return localMergeBase(repo, number, base, head);
 	return (await gh(['api', `repos/${owner}/${repo}/compare/${base}...${head}`, '--jq', '.merge_base_commit.sha'])).trim();
 }
 

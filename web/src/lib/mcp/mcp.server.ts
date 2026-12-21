@@ -208,7 +208,7 @@ export function buildServer(): McpServer {
 				const changed = (await fetchReviewFiles(owner, repo, number))
 					.map((f) => f.filename)
 					.filter((name) => words.some((w) => name.toLowerCase().includes(w)));
-				const files = await searchRepoCode(owner, repo, pattern).catch(() => []);
+				const files = await searchRepoCode(owner, repo, pattern, number).catch(() => []);
 				const found = [
 					changed.length && `Files this PR changes whose names match:\n${changed.join('\n')}`,
 					files.length && `Files mentioning it on the default branch:\n${files.join('\n')}`

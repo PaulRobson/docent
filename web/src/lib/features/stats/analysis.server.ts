@@ -8,6 +8,7 @@ import { fetchGitHubComments } from '../../github/comments.server.js';
 import { fetchPrMeta } from '../../github/github.server.js';
 import { viewerLogin } from '../../github/gh.server.js';
 import { githubHost } from '../../github/host.server.js';
+import { isLocal } from '../../local/ref.js';
 import { idOf, reviewerOf, stillListed } from './stats.server.js';
 import { THEMES, type Analysis, type Theme } from './stats.js';
 import type { FeedbackItem, PrRecord } from '../../types.js';
@@ -184,6 +185,7 @@ async function judgeComments(signal: AbortSignal) {
 	const me = await viewerLogin().catch(() => '');
 	const done = new Set((db.prepare('SELECT pr, comment FROM gap_comments').all() as { pr: string; comment: string }[]).map((r) => `${r.pr}|${r.comment}`));
 	const prs = listRecords()
+		.filter(({ key }) => !isLocal(key.split('/')[0]))
 		.map(({ key, record }) => ({ key, findings: findingsOf(key, record as unknown as PrRecord) }))
 		.filter(({ findings }) => findings.some((f) => f.startedAt !== null));
 	state.phase = 'gaps';

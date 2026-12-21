@@ -1,4 +1,5 @@
 import { gh } from './gh.server.js';
+import { isLocal } from '../local/ref.js';
 
 // What people have said on the PR on GitHub, for showing beside the code:
 // inline threads with where they sit, and what was said on the PR as a
@@ -99,6 +100,7 @@ export async function changeThreads(
 	ref: { owner: string; repo: string; number: string },
 	changes: { node: string; resolved?: boolean; reply?: { comment: number; body: string } }[]
 ): Promise<{ node: string; error?: string }[]> {
+	if (isLocal(ref.owner)) throw new Error('A local branch has no threads to change.');
 	return Promise.all(
 		changes.map(async ({ node, resolved, reply }) => {
 			try {
@@ -128,6 +130,7 @@ export async function changeThreads(
 }
 
 export async function fetchGitHubComments(owner: string, repo: string, number: string): Promise<GitHubComments> {
+	if (isLocal(owner)) return { threads: [], general: [], reviews: [] };
 	const [inline, reviews, issueComments, states] = await Promise.all([
 		list<RawInline[]>(`repos/${owner}/${repo}/pulls/${number}/comments?per_page=100`),
 		list<{ id: number; user: { login?: string } | null; body: string | null; state: string; submitted_at: string | null }[]>(
