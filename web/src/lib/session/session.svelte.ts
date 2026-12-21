@@ -12,6 +12,7 @@ import { everythingElse, isSliceReviewed, reviewKeys } from '../features/reading
 import { readChoice, readPref, writeChoice, writePref } from '../ui/prefs';
 import { emptyRecord, getRecord, updateRecord } from '../storage/record';
 import { beginRound, dropRound, keepRound, roundView } from '../storage/rounds';
+import { isLocal, localName } from '../local/ref';
 import {
 	isUnread,
 	type FeedbackItem,
@@ -107,7 +108,7 @@ export class PrSession {
 	});
 	readonly reviewed = $derived(this.record.reviewed);
 	readonly reviewedSlices = $derived(this.slices.filter((s) => isSliceReviewed(s, this.reviewed)).length);
-	readonly title = $derived.by(() => this.meta?.title ?? this.record.title ?? `#${this.ref.number}`);
+	readonly title = $derived.by(() => this.meta?.title ?? this.record.title ?? (this.local ? localName(this.ref.repo) : `#${this.ref.number}`));
 
 	readonly roundCount = $derived((this.#stored.rounds?.length ?? 0) + 1);
 	// Where a round's pages are. Once a PR has rounds, each is linked by its
@@ -187,6 +188,11 @@ export class PrSession {
 
 	constructor(ref: PrRef) {
 		this.ref = ref;
+	}
+
+	// A review of a local branch, with nothing on GitHub.
+	get local(): boolean {
+		return isLocal(this.ref.owner);
 	}
 
 	async open() {

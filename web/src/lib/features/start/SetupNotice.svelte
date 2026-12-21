@@ -2,17 +2,23 @@
 	import type { StartPage } from './startPage.svelte';
 
 	// What Docent still needs before a review, above the PR link for as long as
-	// something's missing. Getting started walks through setting it up.
+	// something's missing: a model for any review, and the GitHub CLI for a
+	// GitHub PR but not a local branch. Getting started walks through setting
+	// it up.
 	let { page }: { page: StartPage } = $props();
 
-	const needs = $derived([!page.modelSources?.length && 'a model', !page.gh?.login && 'the GitHub CLI signed in'].filter(Boolean));
+	const model = $derived(!page.modelSources?.length);
+	const gh = $derived(!page.gh?.login);
 </script>
 
 <div class="notice" role="status">
 	<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"
 		><circle cx="12" cy="12" r="9" /><path d="M12 7.5v5.5M12 16.5v.01" /></svg
 	>
-	<span class="text">Docent needs {needs.join(' and ')} before it can review.</span>
+	<span class="text">
+		{#if model}Docent needs a model before it can review.{/if}
+		{#if gh}{model ? 'It also' : 'Docent'} needs the GitHub CLI signed in to review GitHub pull requests, but not local branches.{/if}
+	</span>
 	<a class="btn primary" href="/getting-started">Getting started →</a>
 </div>
 

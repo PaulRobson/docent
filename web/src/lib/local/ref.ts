@@ -3,3 +3,6 @@
 export const LOCAL_OWNER = '_local';
 
 export const isLocal = (owner: string) => owner === LOCAL_OWNER;
+
+// How a local review's repo is named where a PR's `owner/repo #number` would be.
+export const localName = (repo: string) => `${repo} (local)`;

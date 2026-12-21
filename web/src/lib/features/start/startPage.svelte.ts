@@ -10,6 +10,7 @@ import { isUnread, type Generation, type NoteMessage, type PrRecord, type PrRef,
 import { beginRound, dropRound, roundView } from '$lib/storage/rounds';
 import { dismissAgentReview } from '$lib/features/panel/reviewCalls';
 import { coverage } from '$lib/features/rounds/coverage';
+import { isLocal, localName, LOCAL_OWNER } from '$lib/local/ref';
 
 // The start page's lists: saved reviews, and open PRs you're part of on
 // GitHub, with where each stands. Created once per visit to the page; its
@@ -88,6 +89,80 @@ export type Sort = 'none' | 'repo' | 'author';
 export type Tone = 'new' | 'working' | 'ready' | 'going' | 'done' | 'bad' | 'quiet';
 
 export const keyOf = (ref: PrRef) => `${ref.owner}/${ref.repo}/${ref.number}`;
+
+// The author group local reviews go in, as they have no author.
+export const LOCAL_GROUP = 'Local branches';
+
+// A local repo as `/api/local-repo` reads it.
+interface LocalRepo {
+	path: string;
+	branches: string[];
+	current: string | null;
+	defaultBase: string | null;
+}
+
+// The "Review a local branch" form: the repo read from the path entered,
+// once typing pauses, and the branch and base picked from its branches.
+export class LocalBranchForm {
+	path = $state('');
+	repo = $state<LocalRepo | null>(null);
+	branch = $state('');
+	base = $state('');
+	error = $state<string | null>(null);
+	reading = $state(false);
+	opening = $state(false);
+	#read = '';
+	#turn = 0;
+	#timer: ReturnType<typeof setTimeout> | undefined;
+
+	typed() {
+		clearTimeout(this.#timer);
+		this.#timer = setTimeout(() => this.read(), 500);
+	}
+
+	// Reads the repo at the path, unless it's the one already read. The last
+	// path asked for wins.
+	async read() {
+		clearTimeout(this.#timer);
+		const path = this.path.trim();
+		if (path === this.#read) return;
+		this.#read = path;
+		const turn = ++this.#turn;
+		this.repo = null;
+		this.error = null;
+		this.reading = !!path;
+		if (!path) return;
+		try {
+			const repo = await readOk<LocalRepo>(await sendJson('/api/local-repo', { path }));
+			if (turn !== this.#turn) return;
+			this.repo = repo;
+			this.branch = repo.current ?? repo.branches[0] ?? '';
+			this.base = repo.defaultBase ?? repo.branches[0] ?? '';
+		} catch (err) {
+			if (turn !== this.#turn) return;
+			this.error = (err as Error).message;
+			this.#read = '';
+		} finally {
+			if (turn === this.#turn) this.reading = false;
+		}
+	}
+
+	// Opens the review of the branch against the base, giving the page to go to.
+	async open(): Promise<string | null> {
+		if (!this.repo || !this.branch || !this.base) return null;
+		this.opening = true;
+		this.error = null;
+		try {
+			const ref = await readOk<PrRef>(await sendJson('/api/local-reviews', { path: this.repo.path, branch: this.branch, base: this.base }));
+			return `/pr/${ref.owner}/${ref.repo}/${ref.number}`;
+		} catch (err) {
+			this.error = (err as Error).message;
+			return null;
+		} finally {
+			this.opening = false;
+		}
+	}
+}
 
 // The page as it was last time, shown straight away so the lists don't
 // reshuffle as each fetch lands; fresh results then update it in place.
@@ -240,6 +315,9 @@ export class StartPage {
 	readonly done = $derived((this.saved ?? []).filter((pr) => this.isDone(pr) && !this.isHidden(pr) && !this.isPinned(pr)));
 	readonly checked = $derived(this.gh !== null && this.modelSources !== null);
 	readonly ready = $derived(!!this.gh?.login && !!this.modelSources?.length);
+	// A local branch needs a model, not the GitHub CLI.
+	readonly localWaiting = $derived(this.modelSources !== null && !this.modelSources.length);
+	readonly local = new LocalBranchForm();
 	readonly anyRunning = $derived(this.generations.some(({ generation }) => isGenerating(generation)) || this.agentReviews.some((r) => r.status === 'running'));
 
 	constructor() {
@@ -360,6 +438,7 @@ export class StartPage {
 	}
 
 	isMine(pr: SavedPr) {
+		if (isLocal(pr.owner)) return false;
 		return !!this.involvedOf(pr)?.mine || (!!this.login && this.authorOf(pr) === this.login);
 	}
 
@@ -453,13 +532,20 @@ export class StartPage {
 	grouped(list: Row[]) {
 		list = [...list].sort((a, b) => this.raisedAt(a) - this.raisedAt(b));
 		if (this.sort === 'none') return [{ label: '', items: list }];
-		const labelOf = (pr: Row) => (this.sort === 'repo' ? `${pr.owner}/${pr.repo}` : (this.authorOf(pr) ?? 'Author not known yet'));
+		const labelOf = (pr: Row) =>
+			this.sort === 'repo' ? `${pr.owner}/${pr.repo}` : isLocal(pr.owner) ? LOCAL_GROUP : (this.authorOf(pr) ?? 'Author not known yet');
 		const byLabel = new Map<string, Row[]>();
 		for (const pr of list) byLabel.set(labelOf(pr), [...(byLabel.get(labelOf(pr)) ?? []), pr]);
 		return [...byLabel.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([label, items]) => ({ label, items }));
 	}
 
+	// Whether a group's label, as `grouped` gives it, holds local reviews.
+	isLocalGroup(label: string) {
+		return this.sort === 'repo' ? label.startsWith(`${LOCAL_OWNER}/`) : this.sort === 'author' && label === LOCAL_GROUP;
+	}
+
 	authorOf(pr: SavedPr) {
+		if (isLocal(pr.owner)) return undefined;
 		return pr.record.author ?? this.statuses[keyOf(pr)]?.author ?? this.involvedOf(pr)?.author;
 	}
 
@@ -617,7 +703,7 @@ export class StartPage {
 	}
 
 	async remove(pr: SavedPr) {
-		const title = pr.record.title ?? `#${pr.number}`;
+		const title = pr.record.title ?? (isLocal(pr.owner) ? localName(pr.repo) : `#${pr.number}`);
 		if (!(await ask({ title: `Delete your review of “${title}”?`, body: 'Its threads and feedback go with it.', action: 'Delete' }))) return;
 		const generation = this.generationFor(pr);
 		if (isGenerating(generation)) await stopGeneration(pr).catch(() => {});

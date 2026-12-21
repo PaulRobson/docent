@@ -11,9 +11,16 @@
 	import { parsePrUrl, timeAgo } from '$lib/ui/format';
 	import InlineText from '$lib/ui/InlineText.svelte';
 	import { githubHost, githubUrl } from '$lib/ui/github';
+	import MenuSelect from '$lib/ui/MenuSelect.svelte';
+	import Spinner from '$lib/ui/Spinner.svelte';
+	import { isLocal, localName } from '$lib/local/ref';
+	import type { PrRef } from '$lib/types';
 
-	// Opening a PR by its link, and the reviews and PRs you're part of below.
+	// Opening a PR by its link or a local branch, and the reviews and PRs
+	// you're part of below.
 	const page = new StartPage();
+	const local = page.local;
+	const titleOf = (ref: PrRef, title?: string) => title ?? (isLocal(ref.owner) ? localName(ref.repo) : `#${ref.number}`);
 
 	let url = $state('');
 	let formError = $state<string | null>(null);
@@ -30,13 +37,20 @@
 		}
 		goto(`/pr/${ref.owner}/${ref.repo}/${ref.number}`);
 	}
+
+	async function openLocal(e: SubmitEvent) {
+		e.preventDefault();
+		if (!local.repo) return local.read();
+		const href = await local.open();
+		if (href) goto(href);
+	}
 </script>
 
 <svelte:head><title>Docent</title></svelte:head>
 
 {#if page.threadsOpen}
 	{@const pr = page.threadsOpen}
-	<ThreadsDialog {pr} title={pr.record.title ?? `#${pr.number}`} onunresolved={(n) => page.setUnresolved(pr, n)} onclose={() => (page.threadsOpen = null)} />
+	<ThreadsDialog {pr} title={titleOf(pr, pr.record.title)} onunresolved={(n) => page.setUnresolved(pr, n)} onclose={() => (page.threadsOpen = null)} />
 {/if}
 
 <!-- A list in its groups. Each section folds its groups on its own, and a
@@ -49,6 +63,7 @@
 				label={group.label}
 				count={group.items.length}
 				byRepo={page.sort === 'repo'}
+				local={page.isLocalGroup(group.label)}
 				folded={page.collapsed.includes(key)}
 				ontoggle={() => page.toggleGroup(key)}
 			/>
@@ -84,10 +99,44 @@
 			{#if formError}<p class="error">{formError}</p>{/if}
 		</form>
 
+		<form onsubmit={openLocal} class:waiting={page.localWaiting}>
+			<h2>Review a local branch</h2>
+			<p class="faint">
+				A branch of a git repo on this machine, from any host, against its base. Only committed work is reviewed, and the review is saved to a file.
+			</p>
+			<div class="row">
+				<input
+					type="text"
+					bind:value={local.path}
+					placeholder="Path to the repo"
+					aria-label="Repo path"
+					aria-invalid={local.error ? 'true' : undefined}
+					oninput={() => local.typed()}
+					onchange={() => local.read()}
+					disabled={page.localWaiting}
+				/>
+			</div>
+			{#if local.reading}
+				<p class="faint reading"><Spinner size={13} /> Reading the repo…</p>
+			{:else if local.repo}
+				{@const options = local.repo.branches.map((b) => ({ value: b, label: b }))}
+				<div class="row picks">
+					<span class="faint">Branch</span>
+					<MenuSelect bind:value={local.branch} {options} label="Branch" filter="Filter branches…" />
+					<span class="faint">against</span>
+					<MenuSelect bind:value={local.base} {options} label="Base" filter="Filter branches…" />
+					<button class="btn primary big" type="submit" disabled={page.localWaiting || local.opening || !local.branch || !local.base}>
+						{#if local.opening}<Spinner size={13} />{/if} Open
+					</button>
+				</div>
+			{/if}
+			{#if local.error}<p class="error">{local.error}</p>{/if}
+		</form>
+
 		{#if page.justDeleted}
 			{@const d = page.justDeleted}
 			<div class="undo" role="status">
-				<span class="grow">Deleted your review of “<InlineText text={d.title ?? `#${d.number}`} />”.</span>
+				<span class="grow">Deleted your review of “<InlineText text={titleOf(d, d.title)} />”.</span>
 				<button class="link" onclick={() => page.restore(d)}>Undo</button>
 				<button class="icon" aria-label="Dismiss" title="Dismiss" onclick={() => (page.justDeleted = null)}>
 					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
@@ -172,8 +221,10 @@
 						{#each page.deleted as d (`${keyOf(d)}@${d.deletedAt}`)}
 							<li>
 								<span class="text">
-									<span class="title"><InlineText text={d.title ?? `#${d.number}`} /></span>
-									<span class="faint meta">{d.owner}/{d.repo} #{d.number} · deleted {timeAgo(d.deletedAt, page.now)}</span>
+									<span class="title"><InlineText text={titleOf(d, d.title)} /></span>
+									<span class="faint meta"
+										>{isLocal(d.owner) ? localName(d.repo) : `${d.owner}/${d.repo} #${d.number}`} · deleted {timeAgo(d.deletedAt, page.now)}</span
+									>
 								</span>
 								<button class="btn" onclick={() => page.restore(d)}>Restore</button>
 							</li>
@@ -278,6 +329,13 @@
 		font-size: 38px;
 		letter-spacing: -0.015em;
 	}
+	form h2 {
+		margin: 0;
+		font-family: var(--serif);
+		font-weight: 500;
+		font-size: 26px;
+		letter-spacing: -0.01em;
+	}
 	form p {
 		margin: 0 0 8px;
 		font-size: 15px;
@@ -285,6 +343,21 @@
 	.row {
 		display: flex;
 		gap: 10px;
+	}
+	.picks {
+		flex-wrap: wrap;
+		align-items: center;
+		font-size: 14px;
+	}
+	.picks .big {
+		margin-left: auto;
+	}
+	.reading {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin: 0;
+		font-size: 13.5px;
 	}
 	input {
 		flex-grow: 1;

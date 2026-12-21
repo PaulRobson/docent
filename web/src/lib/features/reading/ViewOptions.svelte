@@ -34,15 +34,19 @@
 					<small class="faint">Imports, test setup and new test bodies fold, showing what changed inside.</small>
 				</span>
 			</label>
-			<div class="choice">
-				<span class="label">GitHub threads in the diff</span>
-				<div class="switch" role="radiogroup" aria-label="GitHub threads in the diff">
-					{#each GITHUB_IN_DIFF as choice (choice)}
-						<button role="radio" aria-checked={session.githubInDiff === choice} onclick={() => session.setGitHubInDiff(choice)}>{GITHUB_LABELS[choice]}</button>
-					{/each}
+			{#if !session.local}
+				<div class="choice">
+					<span class="label">GitHub threads in the diff</span>
+					<div class="switch" role="radiogroup" aria-label="GitHub threads in the diff">
+						{#each GITHUB_IN_DIFF as choice (choice)}
+							<button role="radio" aria-checked={session.githubInDiff === choice} onclick={() => session.setGitHubInDiff(choice)}
+								>{GITHUB_LABELS[choice]}</button
+							>
+						{/each}
+					</div>
+					<small class="faint">They’re gone through on the Overview. Shown here, they’re for reading beside the code.</small>
 				</div>
-				<small class="faint">They’re gone through on the Overview. Shown here, they’re for reading beside the code.</small>
-			</div>
+			{/if}
 			{#if inRound}
 				<div class="choice">
 					<span class="label">Round shown as</span>

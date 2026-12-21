@@ -10,6 +10,7 @@
 	import { describeLines } from '$lib/features/posting/post.svelte';
 	import { useSession } from '$lib/session/session.svelte';
 	import type { AutoMerge, ReviewComment, ReviewEvent, ReviewPayload } from '$lib/types';
+	import { localName } from '$lib/local/ref';
 
 	// The last look before posting: the review laid out the way the author
 	// will see it on GitHub, the review's own text first and the comments on
@@ -27,7 +28,9 @@
 		{ event: 'REQUEST_CHANGES', label: 'Request changes', verb: 'requested changes' }
 	];
 	const event = $derived(EVENTS.find((e) => e.event === draft?.event) ?? EVENTS[0]);
-	const isOwnPr = $derived(!!post.people && post.people.viewer === post.people.author);
+	const isOwnPr = $derived(!!post.people?.viewer && post.people.viewer === post.people.author);
+	// A local branch's review is saved to a Markdown file, not posted.
+	const local = session.local;
 	// What goes out: on your own PR, GitHub takes only a comment.
 	const sent = $derived(isOwnPr ? EVENTS[0] : event);
 
@@ -204,11 +207,13 @@
 				<span class="grow">
 					{#if draft.posted.pending}
 						Left pending on GitHub {shortDate(draft.posted.at, { time: true })}. Add to it and submit it there.
+					{:else if local}
+						Saved {shortDate(draft.posted.at, { time: true })} to <span class="saved-path">{draft.posted.url}</span>
 					{:else}
 						Posted {shortDate(draft.posted.at, { time: true })}.
 					{/if}
 				</span>
-				<a href={draft.posted.url} target="_blank" rel="noreferrer">View on GitHub</a>
+				{#if !local}<a href={draft.posted.url} target="_blank" rel="noreferrer">View on GitHub</a>{/if}
 				<!-- Posting is the end of a round. One left pending is done once
 				     it's submitted on GitHub, which only you can say. -->
 				{#if !session.record.completedAt}
@@ -324,7 +329,7 @@
 					{#if approvingAutoMerge}
 						<p class="auto-merge" role="status">{autoMergeNote(approvingAutoMerge)}</p>
 					{/if}
-					{#if postError && !confirming}<p class="bad">Couldn’t post the review: {postError}</p>{/if}
+					{#if postError && !confirming}<p class="bad">Couldn’t {local ? 'save' : 'post'} the review: {postError}</p>{/if}
 					<div class="actions">
 						<span class="faint grow">{tally(keptInline, keptInBody, hasSummary)}</span>
 						{#if !session.record.completedAt}
@@ -332,8 +337,10 @@
 								>Done without posting</button
 							>
 						{/if}
-						<button class="btn big" title="Only you see it until you submit it on GitHub" onclick={() => review(true)}>Leave pending</button>
-						<button class="btn primary big" onclick={() => review()}>Post review</button>
+						{#if !local}
+							<button class="btn big" title="Only you see it until you submit it on GitHub" onclick={() => review(true)}>Leave pending</button>
+						{/if}
+						<button class="btn primary big" onclick={() => review()}>{local ? 'Save to file' : 'Post review'}</button>
 					</div>
 				</section>
 			{/if}
@@ -342,31 +349,40 @@
 </main>
 
 {#if confirming && draft}
-	{@const title = confirmingPending ? 'Leave this review pending?' : 'Post this review?'}
+	{@const title = local ? 'Save this review?' : confirmingPending ? 'Leave this review pending?' : 'Post this review?'}
+	{@const outcome = EVENTS.find((e) => e.event === confirming?.payload.event)?.label}
 	<Dialog label={title} width={520} onclose={() => !posting && (confirming = null)}>
 		<h2>{title}</h2>
 		<p class="confirm-text">
-			To {session.ref.owner}/{session.ref.repo}#{session.ref.number}{#if post.people}{' '}as {post.people.viewer}{/if}:
-			{#if confirmingPending}
-				a pending review, with {tally(confirming.payload.comments.length, keptInBody, hasSummary)}. Only you see it until you submit it on GitHub, where you
-				choose Comment, Approve or Request changes.
+			{#if local}
+				Of {localName(session.ref.repo)}, {session.title}: {outcome}, with {tally(confirming.payload.comments.length, keptInBody, hasSummary)}. It’s saved as a
+				Markdown file in Docent’s data folder.
+			{:else if confirmingPending}
+				To {session.ref.owner}/{session.ref.repo}#{session.ref.number}{#if post.people?.viewer}{' '}as {post.people.viewer}{/if}: a pending review, with {tally(
+					confirming.payload.comments.length,
+					keptInBody,
+					hasSummary
+				)}. Only you see it until you submit it on GitHub, where you choose Comment, Approve or Request changes.
 			{:else}
-				{EVENTS.find((e) => e.event === confirming?.payload.event)?.label}, with {tally(confirming.payload.comments.length, keptInBody, hasSummary)}. It’s
-				visible to everyone on the PR.
+				To {session.ref.owner}/{session.ref.repo}#{session.ref.number}{#if post.people?.viewer}{' '}as {post.people.viewer}{/if}: {outcome}, with {tally(
+					confirming.payload.comments.length,
+					keptInBody,
+					hasSummary
+				)}. It’s visible to everyone on the PR.
 			{/if}
 		</p>
 		{#if confirming.payload.event === 'APPROVE' && confirming.autoMerge}
 			<p class="auto-merge" role="alert">{autoMergeNote(confirming.autoMerge)}</p>
 		{/if}
 		{#if post.stale}
-			<p class="confirm-stale">This review is out of date: since it was prepared, {staleChange}. It will post as it is now.</p>
+			<p class="confirm-stale">This review is out of date: since it was prepared, {staleChange}. It will {local ? 'save' : 'post'} as it is now.</p>
 		{/if}
-		{#if postError}<p class="bad">Couldn’t post the review: {postError}</p>{/if}
+		{#if postError}<p class="bad">Couldn’t {local ? 'save' : 'post'} the review: {postError}</p>{/if}
 		<div class="actions">
 			<button class="btn" disabled={posting} onclick={() => (confirming = null)}>Back</button>
 			<button class="btn primary big" disabled={posting} onclick={send}>
 				{#if posting}<Spinner size={13} />{/if}
-				{confirmingPending ? 'Leave pending on GitHub' : 'Post to GitHub'}
+				{local ? 'Save to file' : confirmingPending ? 'Leave pending on GitHub' : 'Post to GitHub'}
 			</button>
 		</div>
 	</Dialog>
@@ -476,6 +492,12 @@
 	.posted a {
 		color: var(--done);
 		font-size: 13.5px;
+	}
+	.saved-path {
+		font-family: var(--mono);
+		font-size: 13px;
+		overflow-wrap: anywhere;
+		user-select: text;
 	}
 	.review {
 		display: flex;
