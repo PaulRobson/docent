@@ -10,7 +10,7 @@ import { DEFAULT_HOST, githubHost } from './host.server.js';
 import { gitFailure } from './gitError.js';
 import { isLocal } from '../local/ref.js';
 import { localRepo } from '../local/localRepos.server.js';
-import { diffFiles, localGit, localHead } from '../local/localGit.server.js';
+import { checkRef, diffFiles, localGit, localHead } from '../local/localGit.server.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -75,10 +75,12 @@ function repoDir(owner: string, repo: string): string {
 type Git = (args: string[]) => Promise<string>;
 
 // A local branch's repo is read where it is, with nothing to fetch, so
-// its reads aren't queued.
-function inRepo<T>(owner: string, repo: string, work: (dir: string, run: Git) => Promise<T>): Promise<T> {
+// its reads aren't queued. The commits named for it are checked first, as
+// git runs in the user's own repo.
+function inRepo<T>(owner: string, repo: string, work: (dir: string, run: Git) => Promise<T>, refs: string[] = []): Promise<T> {
 	if (isLocal(owner))
 		return Promise.resolve().then(() => {
+			refs.forEach(checkRef);
 			const dir = localRepo(repo);
 			return work(dir, (args) => localGit(dir, args));
 		});
@@ -148,81 +150,104 @@ function clean(path: string): string {
 }
 
 export function listFiles(owner: string, repo: string, sha: string, dir = ''): Promise<string> {
-	return inRepo(owner, repo, async (_, run) => {
-		const d = clean(dir);
-		const out = await run(['ls-tree', '-r', '--name-only', sha, '--', ...(d ? [d] : [])]);
-		const files = out.split('\n').filter(Boolean);
-		if (!files.length) return d ? `Nothing at ${d}.` : 'The repo is empty.';
-		const shown = files.slice(0, MAX_LIST).join('\n');
-		return files.length > MAX_LIST ? `${shown}\n\n(${files.length - MAX_LIST} more; list a narrower directory)` : shown;
-	});
+	return inRepo(
+		owner,
+		repo,
+		async (_, run) => {
+			const d = clean(dir);
+			const out = await run(['ls-tree', '-r', '--name-only', sha, '--', ...(d ? [d] : [])]);
+			const files = out.split('\n').filter(Boolean);
+			if (!files.length) return d ? `Nothing at ${d}.` : 'The repo is empty.';
+			const shown = files.slice(0, MAX_LIST).join('\n');
+			return files.length > MAX_LIST ? `${shown}\n\n(${files.length - MAX_LIST} more; list a narrower directory)` : shown;
+		},
+		[sha]
+	);
 }
 
 // A file's lines, numbered, optionally only some of them.
 export function readFile(owner: string, repo: string, sha: string, path: string, from?: number, to?: number): Promise<string> {
-	return inRepo(owner, repo, async (_, run) => {
-		const p = clean(path);
-		if (!p) throw new Error("That's the repo's root. list_files shows what's in it.");
-		const read = (args: string[]) =>
-			run(args).catch((err) => {
-				throw new Error(gitFailure(err, `reading ${p}`, GIT_TIMEOUT));
-			});
-		// The tree is asked first: it's already here, so a path that isn't there
-		// is told apart from git failing to fetch a file that is.
-		const type = (await read(['ls-tree', sha, '--', p])).split(' ')[1];
-		if (type === 'tree') throw new Error(`${p} is a directory. list_files shows what's in it.`);
-		if (type !== 'blob') throw new Error(`There's no file at ${p} in the PR's head. list_files shows what's there.`);
-		const content = await read(['cat-file', 'blob', `${sha}:${p}`]);
-		const lines = content.split('\n');
-		const start = Math.max(1, from ?? 1);
-		const end = Math.min(lines.length, to ?? lines.length);
-		let out = '';
-		for (let n = start; n <= end; n++) {
-			const line = `${n}: ${lines[n - 1]}\n`;
-			if (out.length + line.length > MAX_FILE_BYTES) {
-				return `${out}\n(cut off at line ${n - 1} of ${lines.length}; read on from there)`;
+	return inRepo(
+		owner,
+		repo,
+		async (_, run) => {
+			const p = clean(path);
+			if (!p) throw new Error("That's the repo's root. list_files shows what's in it.");
+			const read = (args: string[]) =>
+				run(args).catch((err) => {
+					throw new Error(gitFailure(err, `reading ${p}`, GIT_TIMEOUT));
+				});
+			// The tree is asked first: it's already here, so a path that isn't there
+			// is told apart from git failing to fetch a file that is.
+			const type = (await read(['ls-tree', sha, '--', p])).split(' ')[1];
+			if (type === 'tree') throw new Error(`${p} is a directory. list_files shows what's in it.`);
+			if (type !== 'blob') throw new Error(`There's no file at ${p} in the PR's head. list_files shows what's there.`);
+			const content = await read(['cat-file', 'blob', `${sha}:${p}`]);
+			const lines = content.split('\n');
+			const start = Math.max(1, from ?? 1);
+			const end = Math.min(lines.length, to ?? lines.length);
+			let out = '';
+			for (let n = start; n <= end; n++) {
+				const line = `${n}: ${lines[n - 1]}\n`;
+				if (out.length + line.length > MAX_FILE_BYTES) {
+					return `${out}\n(cut off at line ${n - 1} of ${lines.length}; read on from there)`;
+				}
+				out += line;
 			}
-			out += line;
-		}
-		return out;
-	});
+			return out;
+		},
+		[sha]
+	);
 }
 
 // Lines matching a pattern (an extended regular expression) under a
 // directory. A PR's directory is fetched first.
 export function searchCode(owner: string, repo: string, sha: string, pattern: string, dir: string): Promise<string> {
-	return inRepo(owner, repo, async (repoDir, run) => {
-		const d = clean(dir);
-		const where = d || 'the repo';
-		const failed = (doing: string) => (err: unknown) => {
-			throw new Error(gitFailure(err, doing, GIT_TIMEOUT));
-		};
-		if (!isLocal(owner)) await fetchToSearch(repoDir, sha, d, where, failed);
-		let out: string;
-		try {
-			out = await run(['grep', '-n', '-I', '-E', '-e', pattern, sha, '--', ...(d ? [d] : [])]);
-		} catch (err) {
-			// No match is exit code 1.
-			if ((err as { code?: number }).code === 1) return `No matches for /${pattern}/ in ${where}.`;
-			throw new Error(gitFailure(err, `searching for /${pattern}/`, GIT_TIMEOUT));
-		}
-		const lines = out
-			.split('\n')
-			.filter(Boolean)
-			.map((l) => l.slice(sha.length + 1));
-		const shown = lines.slice(0, MAX_SEARCH_LINES).join('\n');
-		return lines.length > MAX_SEARCH_LINES ? `${shown}\n\n(${lines.length - MAX_SEARCH_LINES} more matches; narrow the pattern or directory)` : shown;
-	});
+	return inRepo(
+		owner,
+		repo,
+		async (repoDir, run) => {
+			const d = clean(dir);
+			const where = d || 'the repo';
+			const failed = (doing: string) => (err: unknown) => {
+				throw new Error(gitFailure(err, doing, GIT_TIMEOUT));
+			};
+			const blobs = await blobsToSearch(run, sha, d, where, failed);
+			if (!isLocal(owner)) await fetchMissing(repoDir, blobs, where, failed);
+			let out: string;
+			try {
+				out = await run(['grep', '-n', '-I', '-E', '-e', pattern, sha, '--', ...(d ? [d] : [])]);
+			} catch (err) {
+				// No match is exit code 1.
+				if ((err as { code?: number }).code === 1) return `No matches for /${pattern}/ in ${where}.`;
+				throw new Error(gitFailure(err, `searching for /${pattern}/`, GIT_TIMEOUT));
+			}
+			const lines = out
+				.split('\n')
+				.filter(Boolean)
+				.map((l) => l.slice(sha.length + 1));
+			const shown = lines.slice(0, MAX_SEARCH_LINES).join('\n');
+			return lines.length > MAX_SEARCH_LINES ? `${shown}\n\n(${lines.length - MAX_SEARCH_LINES} more matches; narrow the pattern or directory)` : shown;
+		},
+		[sha]
+	);
 }
 
-// The directory's contents, fetched in one go rather than file by file as
-// git would.
-async function fetchToSearch(repoDir: string, sha: string, d: string, where: string, failed: (doing: string) => (err: unknown) => never) {
-	const tree = await git(repoDir, ['ls-tree', '-r', sha, '--', ...(d ? [d] : [])]).catch(failed(`listing ${where}`));
+type Failed = (doing: string) => (err: unknown) => never;
+
+// The files a search reads, refused when there are too many.
+async function blobsToSearch(run: Git, sha: string, d: string, where: string, failed: Failed): Promise<string[]> {
+	const tree = await run(['ls-tree', '-r', sha, '--', ...(d ? [d] : [])]).catch(failed(`listing ${where}`));
 	const blobs = [...new Set(tree.split('\n').flatMap((l) => (l.split(/\s+/)[1] === 'blob' ? [l.split(/\s+/)[2]] : [])))];
 	if (blobs.length > MAX_SEARCH_FILES) {
 		throw new Error(`${d || 'The repo'} has ${blobs.length} files; search a narrower directory (at most ${MAX_SEARCH_FILES}).`);
 	}
+	return blobs;
+}
+
+// The files a search reads, fetched in one go rather than file by file as
+// git would.
+async function fetchMissing(repoDir: string, blobs: string[], where: string, failed: Failed) {
 	const missing = await new Promise<string[]>((resolve, reject) => {
 		const child = execFile(
 			'git',

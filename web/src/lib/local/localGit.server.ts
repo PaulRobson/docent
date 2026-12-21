@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { persistent } from '../storage/persistent.server.js';
 import { filesInDiff } from '../github/diffFiles.js';
 import { gitFailure } from '../github/gitError.js';
 import type { PrFile } from '../github/github.server.js';
@@ -28,6 +29,12 @@ const failed = (doing: string) => (err: unknown) => {
 	throw new Error(gitFailure(err, doing, GIT_TIMEOUT));
 };
 
+// A commit or ref handed to git, refused when git would take it for an option.
+export function checkRef(ref: string): string {
+	if (ref.startsWith('-')) throw new Error(`"${ref}" isn't a commit or ref: it starts with "-".`);
+	return ref;
+}
+
 // The top level of the repo `path` is in.
 export async function topLevel(path: string): Promise<string> {
 	return (await localGit(path, ['rev-parse', '--show-toplevel']).catch(failed(`reading ${path}`))).trim();
@@ -51,43 +58,73 @@ export async function commitOf(path: string, ref: string): Promise<string> {
 }
 
 export async function liveMergeBase(path: string, base: string, to: string): Promise<string> {
+	const args = ['merge-base', checkRef(base), checkRef(to)];
 	try {
-		return (await localGit(path, ['merge-base', base, to])).trim();
+		return (await localGit(path, args)).trim();
 	} catch (err) {
 		if ((err as { code?: number }).code === 1) throw new Error(`${to.slice(0, 7)} and ${base.slice(0, 7)} have no commit in common.`);
 		return failed(`finding where ${to.slice(0, 7)} left ${base.slice(0, 7)}`)(err);
 	}
 }
 
-// The review's head: its branch's tip, else the head last read, for a
-// branch merged and deleted since. A head not seen before has its
-// merge-base kept, for when the branch is merged.
-export async function localHead(slug: string, id: string): Promise<string> {
-	const review = localReview(slug, id);
-	const head = await resolve(review.path, review.branch);
-	if (!head) return review.head;
-	if (head !== review.head) storeHead(id, head);
-	if (!hasMergeBase(id, head)) await localMergeBase(slug, id, await localBaseTip(slug, id), head);
-	return head;
+async function isAncestor(path: string, commit: string, of: string): Promise<boolean> {
+	return localGit(path, ['merge-base', '--is-ancestor', checkRef(commit), checkRef(of)]).then(
+		() => true,
+		(err) => ((err as { code?: number }).code === 1 ? false : failed(`checking whether ${commit.slice(0, 7)} is merged`)(err))
+	);
 }
 
+// One head read at a time per review, so an older read can't store its
+// head over a newer one's.
+const headReads = persistent('local-git.head-reads', () => new Map<string, Promise<unknown>>());
+
+function oneAtATime<T>(id: string, work: () => Promise<T>): Promise<T> {
+	const run = (headReads.get(id) ?? Promise.resolve()).catch(() => {}).then(work);
+	headReads.set(id, run);
+	return run;
+}
+
+// The review's head: its branch's tip, else the head last read, for a
+// branch merged and deleted since. A tip not read before has its
+// merge-base kept, for when the branch is merged; one already merged into
+// the base, as when the branch is moved up to the base after its merge,
+// isn't the review's, and the head last read stands.
+export function localHead(slug: string, id: string): Promise<string> {
+	return oneAtATime(id, async () => {
+		const review = localReview(slug, id);
+		const head = await resolve(review.path, review.branch);
+		if (!head || head === review.head) return review.head;
+		if (!hasMergeBase(id, head)) {
+			const tip = await resolve(review.path, review.base);
+			if (tip && (await isAncestor(review.path, head, tip))) return review.head;
+			if (tip) await localMergeBase(slug, id, tip, head);
+		}
+		storeHead(id, head);
+		return head;
+	});
+}
+
+// The base's tip; once the base is gone, where the head left it.
 export async function localBaseTip(slug: string, id: string): Promise<string> {
 	const { path, base } = localReview(slug, id);
-	return commitOf(path, base);
+	const tip = await resolve(path, base);
+	if (tip) return tip;
+	const kept = storedMergeBase(id, await localHead(slug, id));
+	if (!kept) throw new Error(`${base} isn't a branch or commit in ${path}.`);
+	return kept;
 }
 
 // Where `to` left `base`, kept while `to` is unmerged. Once `to` is merged
-// into `base` git would give `to` itself, so the one kept is given: `to`'s
-// own, else the one kept last for the review.
-export async function localMergeBase(slug: string, id: string, base: string, to: string): Promise<string> {
+// into `base` git would give `to` itself, and without a base there's
+// nothing to ask, so the one kept is given: `to`'s own, else the one kept
+// last for the review.
+export async function localMergeBase(slug: string, id: string, base: string | undefined, to: string): Promise<string> {
 	const { path } = localReview(slug, id);
-	const merged = await localGit(path, ['merge-base', '--is-ancestor', to, base]).then(
-		() => true,
-		(err) => ((err as { code?: number }).code === 1 ? false : failed(`checking whether ${to.slice(0, 7)} is merged`)(err))
-	);
+	const merged = base === undefined || (await isAncestor(path, to, base));
 	if (merged) {
 		const kept = storedMergeBase(id, to);
 		if (kept) return kept;
+		if (base === undefined) throw new Error(`Where ${to.slice(0, 7)} left the base isn't known, and the base is gone.`);
 	}
 	const mergeBase = await liveMergeBase(path, base, to);
 	if (!merged) storeMergeBase(id, to, mergeBase);
@@ -95,32 +132,37 @@ export async function localMergeBase(slug: string, id: string, base: string, to:
 }
 
 // How files differ between two commits, as GitHub lists a PR's files,
-// whatever the repo's own diff settings.
+// whatever the repo's own diff settings. A submodule is listed as the
+// commit it points at.
 export async function diffFiles(path: string, from: string, to: string): Promise<PrFile[]> {
 	const out = await localGit(path, [
 		'-c',
 		'core.quotePath=false',
 		'-c',
 		'diff.noprefix=false',
+		'-c',
+		'diff.suppressBlankEmpty=false',
 		'diff',
 		'--no-color',
 		'--no-ext-diff',
 		'--no-textconv',
+		'--submodule=short',
+		'--ignore-submodules=none',
 		'--src-prefix=a/',
 		'--dst-prefix=b/',
 		'-U3',
 		'--find-renames',
-		from,
-		to
+		checkRef(from),
+		checkRef(to)
 	]).catch(failed(`comparing ${from.slice(0, 7)} with ${to.slice(0, 7)}`));
 	return filesInDiff(out);
 }
 
 // Where the review's diff starts and ends: its head, and where that left its base.
 async function span(slug: string, id: string): Promise<{ path: string; from: string; to: string }> {
-	const { path } = localReview(slug, id);
+	const { path, base } = localReview(slug, id);
 	const to = await localHead(slug, id);
-	return { path, from: await localMergeBase(slug, id, await localBaseTip(slug, id), to), to };
+	return { path, from: await localMergeBase(slug, id, await resolve(path, base), to), to };
 }
 
 export async function localFiles(slug: string, id: string): Promise<PrFile[]> {
@@ -146,7 +188,7 @@ export async function localCommits(slug: string, id: string): Promise<PrCommit[]
 
 // A file's content at a commit, or null when it has no file there.
 export async function localFileAt(path: string, ref: string, file: string): Promise<string | null> {
-	const entry = await localGit(path, ['ls-tree', ref, '--', file]).catch(failed(`reading ${file}`));
+	const entry = await localGit(path, ['ls-tree', checkRef(ref), '--', file]).catch(failed(`reading ${file}`));
 	if (entry.split(/\s+/)[1] !== 'blob') return null;
 	return localGit(path, ['show', '--no-textconv', `${ref}:${file}`]).catch(failed(`reading ${file}`));
 }

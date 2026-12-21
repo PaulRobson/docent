@@ -2,9 +2,28 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { inspectRepo, localBaseTip, localCommits, localFileAt, localFiles, localHead, localMergeBase, localMeta } from './localGit.server';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { listFiles, searchCode } from '../github/repoCache.server';
+import {
+	diffFiles,
+	inspectRepo,
+	liveMergeBase,
+	localBaseTip,
+	localCommits,
+	localFileAt,
+	localFiles,
+	localHead,
+	localMergeBase,
+	localMeta
+} from './localGit.server';
 import { localRepo, localReview, registerLocalReview } from './localRepos.server';
+import { LOCAL_OWNER } from './ref';
+
+// A database of its own: another test file's process writing the shared one
+// at the same moment fails these with "database is locked".
+vi.hoisted(() => {
+	process.env.DOCENT_DATA_DIR = `${process.env.DOCENT_DATA_DIR}-local`;
+});
 
 const scratch = mkdtempSync(join(tmpdir(), 'docent-local-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }));
@@ -146,11 +165,106 @@ describe('a local branch', () => {
 		expect(await localFiles(slug, id)).toEqual(files);
 		expect(await localCommits(slug, id)).toEqual(commits);
 
+		git(dir, 'branch', '--force', 'feature', 'main');
+		expect(await localHead(slug, id)).toBe(sha.last);
+		expect(localReview(slug, id).head).toBe(sha.last);
+		expect(await localFiles(slug, id)).toEqual(files);
+		expect(await localCommits(slug, id)).toEqual(commits);
+		expect((await registerLocalReview(dir, 'feature', 'main')).number).toBe(id);
+		expect(localReview(slug, id).head).toBe(sha.last);
+
 		git(dir, 'branch', '--quiet', '-D', 'feature');
 		expect(await localHead(slug, id)).toBe(sha.last);
 		expect(localReview(slug, id).head).toBe(sha.last);
 		expect(await localFiles(slug, id)).toEqual(files);
 		expect(await localCommits(slug, id)).toEqual(commits);
+	});
+});
+
+describe('a local branch whose base is deleted', () => {
+	it('keeps where it left the base, for its files, commits and meta', async () => {
+		const dir = newRepo('base-gone');
+		const root = commit(dir, { 'a.txt': 'a\n' }, 'Start');
+		git(dir, 'checkout', '--quiet', '-b', 'work');
+		const first = commit(dir, { 'b.txt': 'b\n' }, 'Work');
+		const { repo: slug, number: id } = await registerLocalReview(dir, 'work', 'main');
+		git(dir, 'branch', '--quiet', '-D', 'main');
+
+		expect((await localFiles(slug, id)).map((f) => f.filename)).toEqual(['b.txt']);
+		expect(await localMeta(slug, id)).toEqual({ title: 'work', body: 'Work', head: first, base: root });
+		expect(await localMergeBase(slug, id, undefined, first)).toBe(root);
+
+		const second = commit(dir, { 'c.txt': 'c\n' }, 'More work');
+		expect(await localHead(slug, id)).toBe(second);
+		expect((await localFiles(slug, id)).map((f) => f.filename)).toEqual(['b.txt', 'c.txt']);
+		expect((await localCommits(slug, id)).map((c) => c.sha)).toEqual([first, second]);
+	});
+});
+
+describe('a local diff', () => {
+	it('lists a submodule as the commit it points at, whatever the repo says about submodules and blank lines', async () => {
+		const dir = newRepo('submodule');
+		const pointer = (n: number) => String(n).repeat(40);
+		writeFileSync(join(dir, 'file.txt'), 'one\n\ntwo\nthree\n');
+		git(dir, 'add', 'file.txt');
+		git(dir, 'update-index', '--add', '--cacheinfo', `160000,${pointer(1)},zsub`);
+		git(dir, 'commit', '--quiet', '-m', 'Start');
+		git(dir, 'checkout', '--quiet', '-b', 'bump');
+		writeFileSync(join(dir, 'file.txt'), 'one\n\ntwo\n3\n');
+		git(dir, 'add', 'file.txt');
+		git(dir, 'update-index', '--cacheinfo', `160000,${pointer(2)},zsub`);
+		git(dir, 'commit', '--quiet', '-m', 'Bump');
+		for (const [key, value] of Object.entries({
+			'diff.submodule': 'log',
+			'diff.ignoreSubmodules': 'all',
+			'diff.suppressBlankEmpty': 'true',
+			'diff.noprefix': 'true'
+		}))
+			git(dir, 'config', key, value);
+		const { repo: slug, number: id } = await registerLocalReview(dir, 'bump', 'main');
+
+		expect(await localFiles(slug, id)).toEqual([
+			{ filename: 'file.txt', status: 'modified', additions: 1, deletions: 1, patch: '@@ -1,4 +1,4 @@\n one\n \n two\n-three\n+3' },
+			{
+				filename: 'zsub',
+				status: 'modified',
+				additions: 1,
+				deletions: 1,
+				patch: `@@ -1 +1 @@\n-Subproject commit ${pointer(1)}\n+Subproject commit ${pointer(2)}`
+			}
+		]);
+	});
+
+	it('refuses a commit that git would take for an option', async () => {
+		const dir = newRepo('options');
+		const root = commit(dir, { 'a.txt': 'a\n' }, 'Start');
+		git(dir, 'checkout', '--quiet', '-b', 'work');
+		commit(dir, { 'b.txt': 'b\n' }, 'Work');
+		const { repo: slug, number: id } = await registerLocalReview(dir, 'work', 'main');
+		const refused = /starts with "-"/;
+		await expect(diffFiles(dir, '--output=out.txt', root)).rejects.toThrow(refused);
+		await expect(diffFiles(dir, root, '--output=out.txt')).rejects.toThrow(refused);
+		await expect(liveMergeBase(dir, '--all', root)).rejects.toThrow(refused);
+		await expect(localMergeBase(slug, id, root, '--all')).rejects.toThrow(refused);
+		await expect(localFileAt(dir, '--output=out.txt', 'a.txt')).rejects.toThrow(refused);
+		await expect(listFiles(LOCAL_OWNER, slug, '--output=out.txt')).rejects.toThrow(refused);
+		await expect(searchCode(LOCAL_OWNER, slug, '--output=out.txt', 'a', '')).rejects.toThrow(refused);
+	});
+});
+
+describe('searching a local repo', () => {
+	it('finds matches, and refuses a directory with too many files to search', async () => {
+		const dir = newRepo('search');
+		const root = commit(dir, { 'a.txt': 'needle\n' }, 'Start');
+		// One fast-import, as writing and adding thousands of files takes too long.
+		const files = Array.from({ length: 4001 }, (_, i) => `M 100644 inline many/f${i}.txt\ndata ${`hay ${i}\n`.length}\nhay ${i}\n`);
+		const stream = `commit refs/heads/work\ncommitter Test <test@example.com> ${clock++} +0000\ndata 10\nMany files\nfrom refs/heads/main\n${files.join('')}`;
+		execFileSync('git', ['-C', dir, 'fast-import', '--quiet'], { input: stream });
+		const head = git(dir, 'rev-parse', 'work');
+		const { repo: slug } = await registerLocalReview(dir, 'work', 'main');
+
+		expect(await searchCode(LOCAL_OWNER, slug, root, 'needle', '')).toBe('a.txt:1:needle');
+		await expect(searchCode(LOCAL_OWNER, slug, head, 'hay', 'many')).rejects.toThrow('many has 4001 files; search a narrower directory (at most 4000).');
 	});
 });
 
