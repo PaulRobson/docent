@@ -235,7 +235,6 @@ export function searchCode(owner: string, repo: string, sha: string, pattern: st
 
 type Failed = (doing: string) => (err: unknown) => never;
 
-// The files a search reads, refused when there are too many.
 async function blobsToSearch(run: Git, sha: string, d: string, where: string, failed: Failed): Promise<string[]> {
 	const tree = await run(['ls-tree', '-r', sha, '--', ...(d ? [d] : [])]).catch(failed(`listing ${where}`));
 	const blobs = [...new Set(tree.split('\n').flatMap((l) => (l.split(/\s+/)[1] === 'blob' ? [l.split(/\s+/)[2]] : [])))];

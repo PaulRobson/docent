@@ -38,11 +38,9 @@ A review moves through four steps, shown along the top:
 
 ## Reviewing a local branch
 
-To review a branch that isn't a GitHub PR, use **Review a local branch** on the start page. Enter the repo's folder, then pick the branch and the base it's compared with. The diff is the branch against where it left the base, as a PR's would be.
+To review a branch that isn't a GitHub PR, use **Review a local branch** on the start page. Enter the repo's folder, then pick the branch and the base to compare it with. The diff starts from where the branch left the base, as a PR's does. The repo can be on any host, such as Azure DevOps or GitLab, or on none.
 
-It works with a repo on any host, such as Azure DevOps or GitLab, or none, and doesn't need the GitHub CLI. It needs a model, as any review does.
-
-Only committed work is reviewed, never uncommitted changes. New commits on the branch show as a next round, as they do for a PR. Nothing is posted anywhere: the last step saves the review as a Markdown file under `reviews/` in Docent's data folder, and the page shows its path.
+Only committed work is reviewed. New commits on the branch show as a next round, as they do for a PR. Docent doesn't post a local review anywhere: the last step saves it as a Markdown file under `reviews/` in the [data folder](#where-data-lives), and the page shows its path.
 
 ## The review panel
 
@@ -74,3 +72,4 @@ Everything is kept in `web/data`, or wherever `DOCENT_DATA_DIR` points:
 - `docent.db` — your reviews: slices, threads, findings and prepared reviews.
 - `settings.json` — providers, personas, external reviewers and the default panel. It holds provider keys, so it's written owner-only, and keys never go back to the browser.
 - `repos/` — shallow clones of the PRs' code, fetched with your `gh` login for the read-only tools, holding their file listings and whatever's been read.
+- `reviews/`: local branch reviews, saved as Markdown.

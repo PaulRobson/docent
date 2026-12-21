@@ -112,8 +112,8 @@ export function storeHead(id: string | number, head: string): void {
 	db.prepare('UPDATE local_reviews SET head = ? WHERE id = ?').run(head, Number(id));
 }
 
-// Kept while `commit` is still unmerged, as a replacement keeps the latest
-// one stored last.
+// Store only while `commit` is unmerged. A replace gives the row a new rowid,
+// so storedMergeBase's fallback finds the one stored last.
 export function storeMergeBase(id: string | number, commit: string, mergeBase: string): void {
 	db.prepare('INSERT OR REPLACE INTO local_merge_bases (review_id, commit_sha, merge_base) VALUES (?, ?, ?)').run(Number(id), commit, mergeBase);
 }

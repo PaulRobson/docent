@@ -35,7 +35,6 @@ export function checkRef(ref: string): string {
 	return ref;
 }
 
-// The top level of the repo `path` is in.
 export async function topLevel(path: string): Promise<string> {
 	return (await localGit(path, ['rev-parse', '--show-toplevel']).catch(failed(`reading ${path}`))).trim();
 }

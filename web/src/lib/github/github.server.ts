@@ -368,7 +368,6 @@ async function localStatus(pr: Ref): Promise<PrStatus> {
 	};
 }
 
-// GitHub's PRs, in one query.
 async function githubStatuses(prs: Ref[]): Promise<PrStatus[]> {
 	if (!prs.length) return [];
 	const fields = prs

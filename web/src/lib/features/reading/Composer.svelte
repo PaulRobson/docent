@@ -39,8 +39,7 @@
 		onescape?: () => void;
 	} = $props();
 
-	// A local branch's review is saved to a file, not posted. Outside a review
-	// there's no session.
+	// Outside a review there's no session.
 	const local = useSession()?.local ?? false;
 	const secondLabel = $derived(second === 'conclude' ? 'Conclude' : 'Comment');
 	const modKind = $derived<SendKind>(second === 'conclude' ? 'conclude' : 'comment');

@@ -416,12 +416,8 @@ export function reviewMarkdown(review: LocalReview, payload: ReviewPayload): str
 	return `${parts.filter(Boolean).join('\n\n')}\n`;
 }
 
-// Where a review's saved files go: a folder of its own.
 const savedDir = (slug: string, id: string) => dataDir('reviews', slug, id);
 
-// `<branch>-<yyyyMMdd-HHmmss>.md`, the branch made safe for a file name and
-// the time local, with `-2`, `-3`... after the time for another saved in
-// the same second.
 export function reviewFileName(branch: string, at: Date, n = 1): string {
 	const pad = (v: number) => String(v).padStart(2, '0');
 	const stamp = `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`;
@@ -447,7 +443,8 @@ export function saveReview(slug: string, id: string, head: string, payload: Revi
 	}
 }
 
-// Only a registered review's folder is read.
+// localReview throws for a review that isn't registered, so only a
+// registered review's folder is read.
 function savedSince(slug: string, id: string, since: number): string | null {
 	localReview(slug, id);
 	const dir = savedDir(slug, id);

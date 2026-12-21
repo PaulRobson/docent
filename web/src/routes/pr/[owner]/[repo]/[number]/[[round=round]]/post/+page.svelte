@@ -29,7 +29,6 @@
 	];
 	const event = $derived(EVENTS.find((e) => e.event === draft?.event) ?? EVENTS[0]);
 	const isOwnPr = $derived(!!post.people?.viewer && post.people.viewer === post.people.author);
-	// A local branch's review is saved to a Markdown file, not posted.
 	const local = session.local;
 	// What goes out: on your own PR, GitHub takes only a comment.
 	const sent = $derived(isOwnPr ? EVENTS[0] : event);
