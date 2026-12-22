@@ -3,6 +3,7 @@
 	import InlineText from '$lib/ui/InlineText.svelte';
 	import { timeAgo, plural } from '$lib/ui/format';
 	import { githubUrl } from '$lib/ui/github';
+	import { isLocal, localName } from '$lib/local/ref';
 	import RoundBauble from './RoundBauble.svelte';
 	import Spinner from '$lib/ui/Spinner.svelte';
 	import type { RoundBauble as Round, Row, StartPage } from './startPage.svelte';
@@ -21,16 +22,18 @@
 	const pinned = $derived(page.isPinned(pr));
 	const unresolved = $derived(page.unresolvedOf(pr));
 	const href = $derived(`/pr/${pr.owner}/${pr.repo}/${pr.number}`);
+	const local = $derived(isLocal(pr.owner));
 </script>
 
 <li>
 	<!-- The title's link covers the row; the PR's name over it opens it on GitHub. -->
 	<div class="main">
 		<span class="text">
-			<a class="title" {href}><InlineText text={pr.record.title ?? `#${pr.number}`} /></a>
+			<a class="title" {href}><InlineText text={pr.record.title ?? (local ? localName(pr.repo) : `#${pr.number}`)} /></a>
 			<span class="faint meta"
-				><a class="github" href={githubUrl(`${pr.owner}/${pr.repo}/pull/${pr.number}`)} target="_blank" rel="noreferrer">{pr.owner}/{pr.repo} #{pr.number}</a
-				>{author ? ` · ${author}` : ''}{raised ? ` · ${timeAgo(raised, page.now)}` : ''}</span
+				>{#if local}{localName(pr.repo)}{:else}<a class="github" href={githubUrl(`${pr.owner}/${pr.repo}/pull/${pr.number}`)} target="_blank" rel="noreferrer"
+						>{pr.owner}/{pr.repo} #{pr.number}</a
+					>{/if}{author ? ` · ${author}` : ''}{raised ? ` · ${timeAgo(raised, page.now)}` : ''}</span
 			>
 		</span>
 	</div>

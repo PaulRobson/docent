@@ -1,14 +1,26 @@
 <script lang="ts">
 	import Icon from '$lib/ui/Icon.svelte';
 	import { githubUrl } from '$lib/ui/github';
+	import { localName } from '$lib/local/ref';
 	// A heading per repo or author on the start page: the repo linking to its
 	// pull requests on GitHub, or the author with their avatar, how many PRs
-	// are under it, and folding them away.
-	let { label, count, byRepo, folded, ontoggle }: { label: string; count: number; byRepo: boolean; folded: boolean; ontoggle: () => void } = $props();
+	// are under it, and folding them away. A `local` group, of local branches,
+	// has nothing on GitHub to link to or show.
+	let {
+		label,
+		count,
+		byRepo,
+		local = false,
+		folded,
+		ontoggle
+	}: { label: string; count: number; byRepo: boolean; local?: boolean; folded: boolean; ontoggle: () => void } = $props();
+	const name = $derived(local && byRepo ? localName(label.slice(label.indexOf('/') + 1)) : label);
 </script>
 
 <h3 class="group">
-	{#if byRepo}
+	{#if local}
+		{name}
+	{:else if byRepo}
 		<a class="group-link" href={githubUrl(`${label}/pulls`)} target="_blank" rel="noreferrer" title="{label}’s pull requests on GitHub">
 			<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
 				><path
@@ -25,7 +37,7 @@
 		{label}
 	{/if}
 	<span class="count">{count}</span>
-	<button class="fold" aria-expanded={!folded} aria-label="{folded ? 'Show' : 'Fold'} {label}" title="{folded ? 'Show' : 'Fold'} {label}" onclick={ontoggle}>
+	<button class="fold" aria-expanded={!folded} aria-label="{folded ? 'Show' : 'Fold'} {name}" title="{folded ? 'Show' : 'Fold'} {name}" onclick={ontoggle}>
 		<Icon name="chevron" size={13} turned={!folded} />
 	</button>
 </h3>

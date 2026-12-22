@@ -10,6 +10,7 @@
 	import { describeLines } from '$lib/features/posting/post.svelte';
 	import { useSession } from '$lib/session/session.svelte';
 	import type { AutoMerge, ReviewComment, ReviewEvent, ReviewPayload } from '$lib/types';
+	import { localName } from '$lib/local/ref';
 
 	// The last look before posting: the review laid out the way the author
 	// will see it on GitHub, the review's own text first and the comments on
@@ -27,7 +28,8 @@
 		{ event: 'REQUEST_CHANGES', label: 'Request changes', verb: 'requested changes' }
 	];
 	const event = $derived(EVENTS.find((e) => e.event === draft?.event) ?? EVENTS[0]);
-	const isOwnPr = $derived(!!post.people && post.people.viewer === post.people.author);
+	const isOwnPr = $derived(!!post.people?.viewer && post.people.viewer === post.people.author);
+	const local = session.local;
 	// What goes out: on your own PR, GitHub takes only a comment.
 	const sent = $derived(isOwnPr ? EVENTS[0] : event);
 
@@ -74,12 +76,32 @@
 		const parts = [onLines > 0 && `${plural(onLines, 'comment')} on lines`, inText > 0 && `${inText} in the review’s text`, summary && 'a review body'].filter(
 			(p): p is string => !!p
 		);
-		if (!parts.length) return 'nothing to post yet';
+		if (!parts.length) return local ? 'nothing to save yet' : 'nothing to post yet';
 		return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 	}
 	const hasSummary = $derived(!!draft?.summary.trim() && !draft.summaryLeftOut);
 	const keptInline = $derived(inline.filter((c) => c.included).length);
 	const keptInBody = $derived(inBody.filter((c) => c.included).length);
+
+	// The review as plain text to paste elsewhere: its body, then each comment
+	// by file and lines, without the code it's on.
+	function reviewText(): string {
+		if (!draft) return '';
+		const comments = draft.comments
+			.filter((c) => c.included && c.body.trim())
+			.map((c) => {
+				const where = c.path ? `${c.path}${c.start && c.end ? `, ${describeLines(c.start, c.end)}` : ''}` : 'About the change as a whole';
+				return `${where}\n${c.body.trim()}`;
+			});
+		return [draft.summaryLeftOut ? '' : draft.summary.trim(), ...comments].filter(Boolean).join('\n\n');
+	}
+	let copied = $state(false);
+	function copyReview() {
+		navigator.clipboard.writeText(reviewText()).then(() => {
+			copied = true;
+			setTimeout(() => (copied = false), 1500);
+		});
+	}
 
 	async function review(pending = false) {
 		postError = null;
@@ -129,7 +151,7 @@
 		bind:editing={editing[comment.id]}
 		value={comment.body}
 		{readOnly}
-		placeholder="Empty comments aren’t posted."
+		placeholder={local ? 'Empty comments aren’t saved.' : 'Empty comments aren’t posted.'}
 		onchange={(body) => post.setComment(comment.id, { body })}
 	/>
 {/snippet}
@@ -145,18 +167,29 @@
 <main>
 	<div class="head">
 		<div>
-			<h1>Post</h1>
-			{#if !readOnly}<p class="lede">A last look at the review as it will appear on the PR. Reword anything before it goes out.</p>{/if}
+			<h1>{local ? 'Save' : 'Post'}</h1>
+			{#if !readOnly}<p class="lede">
+					{local
+						? 'A last look at the review before it’s saved to a file. Reword anything first.'
+						: 'A last look at the review as it will appear on the PR. Reword anything before it goes out.'}
+				</p>{/if}
 		</div>
-		{#if draft && !done && !(post.stale && !readOnly)}
-			{#if post.prepareStatus.pending}
-				<span class="faint pending"><Spinner size={13} /> Preparing…</span>
-			{:else if readOnly}
-				<button class="btn" onclick={() => post.startOver()}>Start a new review</button>
-			{:else}
-				<button class="btn" onclick={() => post.prepare()}>Prepare again</button>
+		<div class="head-actions">
+			{#if draft && (draft.posted || !done)}
+				<button class="btn" title="Copy the review’s text and comments, without the code they’re on" onclick={copyReview}
+					>{copied ? 'Copied' : 'Copy review'}</button
+				>
 			{/if}
-		{/if}
+			{#if draft && !done && !(post.stale && !readOnly)}
+				{#if post.prepareStatus.pending}
+					<span class="faint pending"><Spinner size={13} /> Preparing…</span>
+				{:else if readOnly}
+					<button class="btn" onclick={() => post.startOver()}>Start a new review</button>
+				{:else}
+					<button class="btn" onclick={() => post.prepare()}>Prepare again</button>
+				{/if}
+			{/if}
+		</div>
 	</div>
 
 	{#if post.prepareStatus.error}
@@ -167,7 +200,7 @@
 	     nothing left to raise. -->
 	{#if session.record.completedAt && !draft?.posted}
 		<div class="posted" role="status">
-			<span class="grow">Done without posting.</span>
+			<span class="grow">{local ? 'Done without saving.' : 'Done without posting.'}</span>
 			<button class="btn" onclick={() => post.setComplete(false)}>Reopen</button>
 		</div>
 	{/if}
@@ -178,10 +211,11 @@
 				<p>
 					{#if post.candidates.length}
 						Put the {plural(counts.yours, 'comment')} of yours and {counts.panel}
-						{counts.panel === 1 ? 'finding' : 'findings'} from the panel you’ve kept into one review. Comments making the same point are merged, and anything already
-						said on the PR is set aside.
+						{counts.panel === 1 ? 'finding' : 'findings'} from the panel you’ve kept into one review. Comments making the same point are merged{local
+							? ''
+							: ', and anything already said on the PR is set aside'}.
 					{:else}
-						Nothing is kept in Wrap up. You can still prepare a review to approve, or to post a summary on its own.
+						Nothing is kept in Wrap up. You can still prepare a review to approve, or to {local ? 'save' : 'post'} a summary on its own.
 					{/if}
 				</p>
 				<div>
@@ -190,8 +224,10 @@
 					{:else}
 						<button class="btn primary big" onclick={() => post.prepare()}>Prepare the review</button>
 						{#if !session.record.completedAt}
-							<button class="btn big" title="Finish this review without posting a review to GitHub" onclick={() => post.setComplete(true)}
-								>Done without posting</button
+							<button
+								class="btn big"
+								title={local ? 'Finish this review without saving it to a file' : 'Finish this review without posting a review to GitHub'}
+								onclick={() => post.setComplete(true)}>{local ? 'Done without saving' : 'Done without posting'}</button
 							>
 						{/if}
 					{/if}
@@ -204,11 +240,13 @@
 				<span class="grow">
 					{#if draft.posted.pending}
 						Left pending on GitHub {shortDate(draft.posted.at, { time: true })}. Add to it and submit it there.
+					{:else if local}
+						Saved {shortDate(draft.posted.at, { time: true })} to <span class="saved-path">{draft.posted.url}</span>
 					{:else}
 						Posted {shortDate(draft.posted.at, { time: true })}.
 					{/if}
 				</span>
-				<a href={draft.posted.url} target="_blank" rel="noreferrer">View on GitHub</a>
+				{#if !local}<a href={draft.posted.url} target="_blank" rel="noreferrer">View on GitHub</a>{/if}
 				<!-- Posting is the end of a round. One left pending is done once
 				     it's submitted on GitHub, which only you can say. -->
 				{#if !session.record.completedAt}
@@ -324,16 +362,20 @@
 					{#if approvingAutoMerge}
 						<p class="auto-merge" role="status">{autoMergeNote(approvingAutoMerge)}</p>
 					{/if}
-					{#if postError && !confirming}<p class="bad">Couldn’t post the review: {postError}</p>{/if}
+					{#if postError && !confirming}<p class="bad">Couldn’t {local ? 'save' : 'post'} the review: {postError}</p>{/if}
 					<div class="actions">
 						<span class="faint grow">{tally(keptInline, keptInBody, hasSummary)}</span>
 						{#if !session.record.completedAt}
-							<button class="link" title="Finish this review without posting a review to GitHub" onclick={() => post.setComplete(true)}
-								>Done without posting</button
+							<button
+								class="link"
+								title={local ? 'Finish this review without saving it to a file' : 'Finish this review without posting a review to GitHub'}
+								onclick={() => post.setComplete(true)}>{local ? 'Done without saving' : 'Done without posting'}</button
 							>
 						{/if}
-						<button class="btn big" title="Only you see it until you submit it on GitHub" onclick={() => review(true)}>Leave pending</button>
-						<button class="btn primary big" onclick={() => review()}>Post review</button>
+						{#if !local}
+							<button class="btn big" title="Only you see it until you submit it on GitHub" onclick={() => review(true)}>Leave pending</button>
+						{/if}
+						<button class="btn primary big" onclick={() => review()}>{local ? 'Save to file' : 'Post review'}</button>
 					</div>
 				</section>
 			{/if}
@@ -342,31 +384,40 @@
 </main>
 
 {#if confirming && draft}
-	{@const title = confirmingPending ? 'Leave this review pending?' : 'Post this review?'}
+	{@const title = local ? 'Save this review?' : confirmingPending ? 'Leave this review pending?' : 'Post this review?'}
+	{@const outcome = EVENTS.find((e) => e.event === confirming?.payload.event)?.label}
 	<Dialog label={title} width={520} onclose={() => !posting && (confirming = null)}>
 		<h2>{title}</h2>
 		<p class="confirm-text">
-			To {session.ref.owner}/{session.ref.repo}#{session.ref.number}{#if post.people}{' '}as {post.people.viewer}{/if}:
-			{#if confirmingPending}
-				a pending review, with {tally(confirming.payload.comments.length, keptInBody, hasSummary)}. Only you see it until you submit it on GitHub, where you
-				choose Comment, Approve or Request changes.
+			{#if local}
+				Of {localName(session.ref.repo)}, {session.title}: {outcome}, with {tally(confirming.payload.comments.length, keptInBody, hasSummary)}. It’s saved as a
+				Markdown file in Docent’s data folder.
+			{:else if confirmingPending}
+				To {session.ref.owner}/{session.ref.repo}#{session.ref.number}{#if post.people?.viewer}{' '}as {post.people.viewer}{/if}: a pending review, with {tally(
+					confirming.payload.comments.length,
+					keptInBody,
+					hasSummary
+				)}. Only you see it until you submit it on GitHub, where you choose Comment, Approve or Request changes.
 			{:else}
-				{EVENTS.find((e) => e.event === confirming?.payload.event)?.label}, with {tally(confirming.payload.comments.length, keptInBody, hasSummary)}. It’s
-				visible to everyone on the PR.
+				To {session.ref.owner}/{session.ref.repo}#{session.ref.number}{#if post.people?.viewer}{' '}as {post.people.viewer}{/if}: {outcome}, with {tally(
+					confirming.payload.comments.length,
+					keptInBody,
+					hasSummary
+				)}. It’s visible to everyone on the PR.
 			{/if}
 		</p>
 		{#if confirming.payload.event === 'APPROVE' && confirming.autoMerge}
 			<p class="auto-merge" role="alert">{autoMergeNote(confirming.autoMerge)}</p>
 		{/if}
 		{#if post.stale}
-			<p class="confirm-stale">This review is out of date: since it was prepared, {staleChange}. It will post as it is now.</p>
+			<p class="confirm-stale">This review is out of date: since it was prepared, {staleChange}. It will {local ? 'save' : 'post'} as it is now.</p>
 		{/if}
-		{#if postError}<p class="bad">Couldn’t post the review: {postError}</p>{/if}
+		{#if postError}<p class="bad">Couldn’t {local ? 'save' : 'post'} the review: {postError}</p>{/if}
 		<div class="actions">
 			<button class="btn" disabled={posting} onclick={() => (confirming = null)}>Back</button>
 			<button class="btn primary big" disabled={posting} onclick={send}>
 				{#if posting}<Spinner size={13} />{/if}
-				{confirmingPending ? 'Leave pending on GitHub' : 'Post to GitHub'}
+				{local ? 'Save to file' : confirmingPending ? 'Leave pending on GitHub' : 'Post to GitHub'}
 			</button>
 		</div>
 	</Dialog>
@@ -410,6 +461,12 @@
 		display: flex;
 		align-items: center;
 		gap: 10px;
+	}
+	.head-actions {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		flex-shrink: 0;
 	}
 	.pending {
 		display: flex;
@@ -476,6 +533,12 @@
 	.posted a {
 		color: var(--done);
 		font-size: 13.5px;
+	}
+	.saved-path {
+		font-family: var(--mono);
+		font-size: 13px;
+		overflow-wrap: anywhere;
+		user-select: text;
 	}
 	.review {
 		display: flex;

@@ -77,7 +77,7 @@
 	</div>
 	<p class="lede">
 		Docent runs on your machine. It reads pull requests and posts your reviews through GitHub’s own CLI, as you, and uses a model you choose for the summaries,
-		slices and reviewers. Those two are all it needs.
+		slices and reviewers. Those two are all it needs. A branch of a local git repo needs only the model.
 	</p>
 
 	{#if error}
@@ -89,7 +89,10 @@
 			<StateMark state={check?.gh.login ? 'done' : 'todo'} />
 			<div class="step">
 				<h3>Sign in to the GitHub CLI</h3>
-				<p>Docent reads each PR and posts your review with <code>gh</code>, so it sees what you can see.</p>
+				<p>
+					Docent reads each PR and posts your review with <code>gh</code>, so it sees what you can see. It’s needed to review GitHub pull requests, not local
+					branches.
+				</p>
 				{#if !check}
 					<p class="status faint">Checking…</p>
 				{:else if check.gh.login}

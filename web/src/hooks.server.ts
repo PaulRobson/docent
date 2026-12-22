@@ -24,14 +24,28 @@ persistent('unhandled-rejections', () => process.on('unhandledRejection', (err) 
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
-// MCP answers only requests addressed to this machine by name, so a site the
-// browser has open can't reach it by pointing its own domain here.
+// MCP and the API answer only requests addressed to this machine by name, so
+// a site the browser has open can't point its own domain here to reach them,
+// or the reviews and local repos they read. The path is tested decoded, as
+// the router reads it.
 export const handle: Handle = ({ event, resolve }) => {
-	if (event.url.pathname === '/mcp' && !LOCAL_HOSTS.includes(hostnameOf(event.request.headers.get('host')))) {
+	const path = decodedPath(event.url.pathname);
+	if (path === null) return json({ error: 'invalid path' }, { status: 400 });
+	const local = LOCAL_HOSTS.includes(hostnameOf(event.request.headers.get('host')));
+	if (path === '/mcp' && !local) {
 		return json({ jsonrpc: '2.0', error: { code: -32000, message: 'Invalid Host' }, id: null }, { status: 403 });
 	}
+	if (!local && (path === '/api' || path.startsWith('/api/'))) return json({ error: 'Invalid Host' }, { status: 403 });
 	return resolve(event);
 };
+
+function decodedPath(pathname: string): string | null {
+	try {
+		return decodeURI(pathname);
+	} catch {
+		return null;
+	}
+}
 
 function hostnameOf(host: string | null): string {
 	try {

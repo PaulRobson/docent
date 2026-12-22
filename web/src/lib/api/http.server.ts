@@ -22,8 +22,20 @@ const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 // Whether a request is from Docent's own page on this machine, for the
 // routes that save or run a command: another site can POST here without a
 // preflight, and a domain rebound to this machine brings its own Host and
-// Origin.
-export const fromThisApp = (request: Request, url: URL) => LOCAL_HOSTS.includes(url.hostname) && request.headers.get('origin') === url.origin;
+// Origin. The Origin's protocol isn't compared: the built server takes its
+// own as https unless told otherwise, while the page is served over http.
+// Its port is, each URL's default port coming from its own protocol.
+export function fromThisApp(request: Request, url: URL): boolean {
+	if (!LOCAL_HOSTS.includes(url.hostname)) return false;
+	try {
+		const origin = new URL(request.headers.get('origin') ?? '');
+		return origin.hostname === url.hostname && portOf(origin) === portOf(url);
+	} catch {
+		return false;
+	}
+}
+
+const portOf = (u: URL) => u.port || { 'http:': '80', 'https:': '443' }[u.protocol] || '';
 
 // A failure from GitHub or a model, reported to the page.
 export const failed = (err: unknown) => json({ error: (err as Error).message }, { status: 502 });

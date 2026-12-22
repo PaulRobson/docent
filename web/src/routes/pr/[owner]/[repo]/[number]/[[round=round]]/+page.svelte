@@ -2,6 +2,7 @@
 	import FindingCard from '$lib/features/panel/FindingCard.svelte';
 	import InlineText from '$lib/ui/InlineText.svelte';
 	import { githubUrl } from '$lib/ui/github';
+	import { localName } from '$lib/local/ref';
 	import PanelCard from '$lib/features/panel/PanelCard.svelte';
 	import BeginReview from '$lib/features/preparing/BeginReview.svelte';
 	import PreparingView from '$lib/features/preparing/PreparingView.svelte';
@@ -21,9 +22,13 @@
 	const wholePr = $derived(session.looseFindings.filter((f) => !f.mark.path).map((f) => f.mark));
 	const base = $derived(session.base);
 	const summary = $derived(session.record.summary);
-	// The PR's GitHub threads, which the reading view reads again once one's changed.
-	const threads = new PrThreads(session.ref, { model: () => session.record.model, onchange: () => session.refreshGitHub().catch(() => {}) });
+	// The PR's GitHub threads, which the reading view reads again once one's
+	// changed. A local branch has none.
+	const threads = session.local
+		? null
+		: new PrThreads(session.ref, { model: () => session.record.model, onchange: () => session.refreshGitHub().catch(() => {}) });
 	$effect(() => {
+		if (!threads) return;
 		threads.load();
 		return () => threads.close();
 	});
@@ -40,9 +45,13 @@
 			<div class="heading">
 				<h1><InlineText text={session.title} /></h1>
 				<p class="byline faint">
-					{session.ref.owner}/{session.ref.repo}#{session.ref.number}{#if session.meta?.author}{' '}by {session.meta.author}{/if}
-					· <ReviewModel /> ·
-					<a href={githubLink} target="_blank" rel="noreferrer">View on GitHub ↗</a>
+					{#if session.local}
+						{localName(session.ref.repo)} · <ReviewModel />
+					{:else}
+						{session.ref.owner}/{session.ref.repo}#{session.ref.number}{#if session.meta?.author}{' '}by {session.meta.author}{/if}
+						· <ReviewModel /> ·
+						<a href={githubLink} target="_blank" rel="noreferrer">View on GitHub ↗</a>
+					{/if}
 				</p>
 			</div>
 
@@ -75,7 +84,7 @@
 				</div>
 			{/if}
 
-			<ThreadTriage {threads} {base} leftOut={session.record.leftOutReviews} />
+			{#if threads}<ThreadTriage {threads} {base} leftOut={session.record.leftOutReviews} />{/if}
 		</section>
 
 		<aside>

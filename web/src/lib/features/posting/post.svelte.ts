@@ -142,7 +142,7 @@ export class ReviewPost {
 		};
 		// The suggestion, where GitHub allows it: not approving or requesting
 		// changes on your own PR.
-		const own = !!this.people && this.people.viewer === this.people.author;
+		const own = !!this.people?.viewer && this.people.viewer === this.people.author;
 		const suggested = prepared.event ? { event: prepared.event, reason: prepared.eventReason } : undefined;
 		const byId = new Map(candidates.map((c) => [c.item.id, c.item]));
 		const yours = new Set(candidates.filter((c) => c.source === 'yours').map((c) => c.item.id));
@@ -252,7 +252,8 @@ export class ReviewPost {
 			pending,
 			event: draft.event,
 			summary: draft.summaryLeftOut ? '' : draft.summary,
-			comments: draft.comments.filter((c) => c.included && c.body.trim()).map(({ body, path, start, end }) => ({ body, path, start, end }))
+			comments: draft.comments.filter((c) => c.included && c.body.trim()).map(({ body, path, start, end }) => ({ body, path, start, end })),
+			...(this.#session.round !== null ? { round: this.#session.round } : this.#session.meta?.head ? { head: this.#session.meta.head } : {})
 		});
 	}
 
@@ -273,10 +274,12 @@ export class ReviewPost {
 	}
 
 	// Pending leaves the review on GitHub for the reviewer to add to and
-	// submit there.
+	// submit there. A local branch's review is saved to a file instead, never
+	// pending.
 	async post({ pending = false } = {}) {
 		const draft = this.draft;
 		if (!draft) return;
+		if (this.#session.local) pending = false;
 		// GitHub allows one pending review at a time; one found after a failed
 		// post is then this one.
 		if (pending && (await this.#pendingReview())) {

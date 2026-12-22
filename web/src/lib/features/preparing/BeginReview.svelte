@@ -8,6 +8,7 @@
 	import { fetchCommits } from '$lib/api/client';
 	import { useSession } from '$lib/session/session.svelte';
 	import type { PrCommit } from '$lib/types';
+	import { localName } from '$lib/local/ref';
 
 	// Before anything's prepared: which of the PR's commits to review, and
 	// the panel to review them. Both ends of the range snap to commits; a day
@@ -67,7 +68,9 @@
 	<div class="card">
 		<span class="caps">{next ? `Begin round ${session.roundCount}` : 'Begin the review'}</span>
 		<h1><InlineText text={session.title} /></h1>
-		<span class="faint mono">{session.ref.owner}/{session.ref.repo} #{session.ref.number} · <ReviewModel /></span>
+		<span class="faint mono"
+			>{session.local ? localName(session.ref.repo) : `${session.ref.owner}/${session.ref.repo} #${session.ref.number}`} · <ReviewModel /></span
+		>
 
 		{#if error}
 			<p class="bad">Couldn’t load the commits: {error}</p>

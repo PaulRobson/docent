@@ -65,3 +65,69 @@ describe('filesInDiff', () => {
 		expect(named('logo.png')?.patch).toBeUndefined();
 	});
 });
+
+describe('filesInDiff, for a file with no lines or binary content', () => {
+	const files = filesInDiff(
+		[
+			'diff --git a/empty.txt b/empty.txt',
+			'new file mode 100644',
+			'index 0000000..e69de29',
+			'diff --git a/was empty.txt b/was empty.txt',
+			'deleted file mode 100644',
+			'index e69de29..0000000',
+			'diff --git a/run.sh b/run.sh',
+			'old mode 100644',
+			'new mode 100755',
+			'diff --git "a/tab\\there" "b/tab\\there"',
+			'new file mode 100644',
+			'index 0000000..e69de29',
+			'diff --git "a/caf\\303\\251 \\"quoted\\"" "b/caf\\303\\251 \\"quoted\\""',
+			'new file mode 100644',
+			'index 0000000..e69de29',
+			''
+		].join('\n')
+	);
+
+	it('names it from its diff --git line', () => {
+		expect(files).toEqual([
+			{ filename: 'empty.txt', status: 'added', additions: 0, deletions: 0 },
+			{ filename: 'was empty.txt', status: 'removed', additions: 0, deletions: 0 },
+			{ filename: 'run.sh', status: 'modified', additions: 0, deletions: 0 },
+			{ filename: 'tab\there', status: 'added', additions: 0, deletions: 0 },
+			{ filename: 'café "quoted"', status: 'added', additions: 0, deletions: 0 }
+		]);
+	});
+});
+
+describe('filesInDiff, for a path git quotes', () => {
+	const files = filesInDiff(
+		[
+			'diff --git "a/back\\\\slash \\303\\251.ts" "b/back\\\\slash \\303\\251.ts"',
+			'index 1..2 100644',
+			'--- "a/back\\\\slash \\303\\251.ts"',
+			'+++ "b/back\\\\slash \\303\\251.ts"',
+			'@@ -1 +1 @@',
+			'-a',
+			'+b',
+			'diff --git "a/old\\ttab.ts" "b/new\\"quote.ts"',
+			'similarity index 100%',
+			'rename from "old\\ttab.ts"',
+			'rename to "new\\"quote.ts"',
+			'diff --git "a/gone\\nline.ts" "b/gone\\nline.ts"',
+			'deleted file mode 100644',
+			'--- "a/gone\\nline.ts"',
+			'+++ /dev/null',
+			'@@ -1 +0,0 @@',
+			'-bye',
+			''
+		].join('\n')
+	);
+
+	it('names each by its real path', () => {
+		expect(files.map((f) => [f.filename, f.previous_filename])).toEqual([
+			['back\\slash é.ts', undefined],
+			['new"quote.ts', 'old\ttab.ts'],
+			['gone\nline.ts', undefined]
+		]);
+	});
+});

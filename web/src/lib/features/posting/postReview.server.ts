@@ -1,8 +1,13 @@
 import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { lineSpan } from '../../types.js';
+import { dataDir } from '../../storage/dataDir.server.js';
+import { isLocal } from '../../local/ref.js';
+import { localReview, type LocalReview } from '../../local/localRepos.server.js';
 import { gh, viewerLogin } from '../../github/gh.server.js';
 import { githubHost } from '../../github/host.server.js';
-import { conversationText, fetchPrFiles } from '../../github/github.server.js';
+import { conversationText, fetchPrFiles, type PrFile } from '../../github/github.server.js';
 import { roundConversation } from '../../github/conversation.server.js';
 import { chatWithTool } from '../../models/modelProvider.server.js';
 import { inLane } from '../../models/lanes.server.js';
@@ -269,8 +274,10 @@ export const fetchViewer = viewerLogin;
 
 // The reviewer's latest review on the PR submitted since a time, if any. A
 // post that fails without a clear answer (the connection dropped, say) may
-// still have gone through, and this is how to tell.
+// still have gone through, and this is how to tell. A local branch's is
+// the newest file saved for it since then.
 export async function findReviewSince(owner: string, repo: string, number: string, since: number): Promise<string | null> {
+	if (isLocal(owner)) return savedSince(repo, number, since);
 	const [viewer, stdout] = await Promise.all([fetchViewer(), gh(['api', '--paginate', `repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`])]);
 	const reviews = JSON.parse(stdout) as { user: { login?: string } | null; submitted_at: string | null; html_url: string }[];
 	const mine = reviews
@@ -282,6 +289,7 @@ export async function findReviewSince(owner: string, repo: string, number: strin
 // The reviewer's pending review on the PR, if they have one. GitHub allows
 // only one at a time, so another can't be left until it's submitted.
 export async function findPendingReview(owner: string, repo: string, number: string): Promise<string | null> {
+	if (isLocal(owner)) return null;
 	const [viewer, stdout] = await Promise.all([fetchViewer(), gh(['api', '--paginate', `repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`])]);
 	const reviews = JSON.parse(stdout) as { user: { login?: string } | null; state: string; html_url: string }[];
 	return reviews.find((r) => r.user?.login === viewer && r.state === 'PENDING')?.html_url ?? null;
@@ -326,16 +334,17 @@ function describeLocation(comment: CommentToPost): string {
 // the rest go in the review's text, since GitHub can only attach inline
 // comments to lines in the diff: those on the PR as a whole lead it, being
 // the reviewer's own word on the PR, and those on expanded lines or a whole
-// file follow the summary.
+// file follow the summary. The PR's files at its head, unless others are given.
 export async function buildReviewPayload(
 	owner: string,
 	repo: string,
 	number: string,
 	event: ReviewEvent | undefined,
 	summary: string,
-	comments: CommentToPost[]
+	comments: CommentToPost[],
+	prFiles?: PrFile[]
 ): Promise<ReviewPayload> {
-	const files = await fetchPrFiles(owner, repo, number);
+	const files = prFiles ?? (await fetchPrFiles(owner, repo, number));
 	const inline: InlineComment[] = [];
 	const lead: string[] = [];
 	const inBody: string[] = [];
@@ -382,4 +391,68 @@ export async function postReviewPayload(owner: string, repo: string, number: str
 		html_url?: string;
 	};
 	return { url: created.html_url ?? `https://${githubHost()}/${owner}/${repo}/pull/${number}` };
+}
+
+// A local branch's review is saved to a Markdown file in Docent's data
+// folder instead, never into the repo, so the working tree stays as it was.
+
+const OUTCOMES: Record<ReviewEvent, string> = { COMMENT: 'Comment', APPROVE: 'Approve', REQUEST_CHANGES: 'Request changes' };
+
+const sideOf = (side: 'LEFT' | 'RIGHT') => (side === 'LEFT' ? 'old' : 'new');
+
+export function reviewMarkdown(review: LocalReview, payload: ReviewPayload): string {
+	const about = [
+		`- Repo: ${review.path}`,
+		`- Branch: ${review.branch}`,
+		`- Base: ${review.base}`,
+		`- Head: ${review.head}`,
+		`- Outcome: ${payload.event ? OUTCOMES[payload.event] : 'Pending'}`
+	];
+	const comments = payload.comments.map((c) => {
+		const sides = c.start_side && c.start_side !== c.side ? `${sideOf(c.start_side)} to ${sideOf(c.side)}` : sideOf(c.side);
+		return `### ${c.path}, ${lineSpan(c.start_line ?? c.line, c.line)} (${sides})\n\n${c.body}`;
+	});
+	const parts = [`# Review of ${review.branch}`, about.join('\n'), payload.body.trim(), ...(comments.length ? ['## Comments', ...comments] : [])];
+	return `${parts.filter(Boolean).join('\n\n')}\n`;
+}
+
+const savedDir = (slug: string, id: string) => dataDir('reviews', slug, id);
+
+export function reviewFileName(branch: string, at: Date, n = 1): string {
+	const pad = (v: number) => String(v).padStart(2, '0');
+	const stamp = `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`;
+	return `${branch.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 60)}-${stamp}${n > 1 ? `-${n}` : ''}.md`;
+}
+
+// Saves the review, as read at `head`, to a new file, never over another,
+// and gives its path.
+export function saveReview(slug: string, id: string, head: string, payload: ReviewPayload): { url: string } {
+	const review = { ...localReview(slug, id), head };
+	const text = reviewMarkdown(review, payload);
+	const dir = savedDir(slug, id);
+	mkdirSync(dir, { recursive: true });
+	const at = new Date();
+	for (let n = 1; ; n++) {
+		const file = join(dir, reviewFileName(review.branch, at, n));
+		try {
+			writeFileSync(file, text, { flag: 'wx' });
+			return { url: file };
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+		}
+	}
+}
+
+// localReview throws for a review that isn't registered, so only a
+// registered review's folder is read.
+function savedSince(slug: string, id: string, since: number): string | null {
+	localReview(slug, id);
+	const dir = savedDir(slug, id);
+	if (!existsSync(dir)) return null;
+	const saved = readdirSync(dir)
+		.filter((name) => name.endsWith('.md'))
+		.map((name) => ({ file: join(dir, name), at: statSync(join(dir, name)).mtimeMs }))
+		.filter((f) => f.at >= since)
+		.sort((a, b) => b.at - a.at);
+	return saved[0]?.file ?? null;
 }

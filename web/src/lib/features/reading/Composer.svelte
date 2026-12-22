@@ -4,6 +4,7 @@
 
 <script lang="ts">
 	import { MOD } from '$lib/ui/keys';
+	import { useSession } from '$lib/session/session.svelte';
 
 	// Where the reviewer writes in a conversation. Ask sends it to Docent
 	// for a reply. The second action depends on the conversation: Comment
@@ -38,6 +39,8 @@
 		onescape?: () => void;
 	} = $props();
 
+	// Outside a review there's no session.
+	const local = useSession()?.local ?? false;
 	const secondLabel = $derived(second === 'conclude' ? 'Conclude' : 'Comment');
 	const modKind = $derived<SendKind>(second === 'conclude' ? 'conclude' : 'comment');
 
@@ -84,7 +87,11 @@
 			<button
 				class="btn"
 				disabled={!value.trim()}
-				title={second === 'conclude' ? 'Close this with your decision; it’s not posted, but drafting follows it' : 'Post this to the PR as written'}
+				title={second === 'conclude'
+					? 'Close this with your decision; it’s not posted, but drafting follows it'
+					: local
+						? 'Add this to the review as written'
+						: 'Post this to the PR as written'}
 				onclick={() => send(modKind)}>{secondLabel}</button
 			>
 			<button class="btn primary" disabled={!value.trim() || askDisabled} onclick={() => send('ask')}>Ask</button>

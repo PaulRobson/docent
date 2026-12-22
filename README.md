@@ -7,7 +7,7 @@ Everything runs on your machine: GitHub is read through the `gh` CLI, and the su
 ## Requirements
 
 - Node.js 22.13 or later, for its built-in SQLite. On odd-numbered releases such as 25, `npm install` warns that the test tools don't support them, or stops if npm's `engine-strict` is on; an even release such as 24 or 26 avoids that. `web/.nvmrc` picks 24 for nvm and fnm.
-- [GitHub CLI](https://cli.github.com/), signed in (`gh auth login`) with access to the repos you want to review. Docent reads PRs and posts your reviews through it, as you.
+- [GitHub CLI](https://cli.github.com/), signed in (`gh auth login`) with access to the repos you want to review, for GitHub PRs. Docent reads PRs and posts your reviews through it, as you. A local branch review doesn't need it.
 - A model, from any of:
   - [Claude Code](https://code.claude.com), installed and signed in. Its models run through `claude -p` on your own login, without your settings or MCP servers.
   - [Codex](https://developers.openai.com/codex/cli), installed and signed in (`codex login`). Its models run through `codex exec` on your own login, in a read-only sandbox without your Codex config. Codex lists some models your plan may not include; a call to one of those says so.
@@ -35,6 +35,12 @@ A review moves through four steps, shown along the top:
 - **Read** — each slice's changes, with notes on the files that need them. Select lines by dragging down their line numbers to **Ask** Docent about them, or to leave a **Comment** to post as written.
 - **Wrap up** — confirm or skip the panel's findings, and draft your comments from your threads.
 - **Post** — Docent prepares the review: comments making the same point merged, anything already said on the PR set aside, and a suggested outcome. Post it, or leave it pending on GitHub to add to and submit there.
+
+## Reviewing a local branch
+
+To review a branch that isn't a GitHub PR, use **Review a local branch** on the start page. Enter the repo's folder, then pick the branch and the base to compare it with. The diff starts from where the branch left the base, as a PR's does. The repo can be on any host, such as Azure DevOps or GitLab, or on none.
+
+Only committed work is reviewed. New commits on the branch show as a next round, as they do for a PR. Docent doesn't post a local review anywhere: the last step saves it as a Markdown file under `reviews/` in the [data folder](#where-data-lives), and the page shows its path.
 
 ## The review panel
 
@@ -66,3 +72,4 @@ Everything is kept in `web/data`, or wherever `DOCENT_DATA_DIR` points:
 - `docent.db` — your reviews: slices, threads, findings and prepared reviews.
 - `settings.json` — providers, personas, external reviewers and the default panel. It holds provider keys, so it's written owner-only, and keys never go back to the browser.
 - `repos/` — shallow clones of the PRs' code, fetched with your `gh` login for the read-only tools, holding their file listings and whatever's been read.
+- `reviews/`: local branch reviews, saved as Markdown.

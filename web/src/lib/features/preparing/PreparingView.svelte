@@ -5,6 +5,7 @@
 	import { elapsed, plural } from '$lib/ui/format';
 	import { isGenerating, useSession } from '$lib/session/session.svelte';
 	import type { StepName } from '$lib/types';
+	import { localName } from '$lib/local/ref';
 	import Spinner from '../../ui/Spinner.svelte';
 	import StateMark from '../../ui/StateMark.svelte';
 
@@ -17,6 +18,12 @@
 		{ step: 'notes', label: 'Noting what the tests and larger changes do' }
 	];
 
+	// A local branch has no review conversation; the step still runs, with nothing to read.
+	const steps = $derived(
+		session.local
+			? STEPS.filter((s) => s.step !== 'conversation').map((s) => (s.step === 'slices' ? { ...s, label: 'Breaking the branch into slices' } : s))
+			: STEPS
+	);
 	const generation = $derived(session.generation);
 	const failed = $derived(generation?.status === 'failed');
 	const stopped = $derived(generation?.status === 'stopped');
@@ -45,14 +52,16 @@
 						: 'Preparing your review'}
 		</span>
 		<h1><InlineText text={session.title} /></h1>
-		<span class="faint mono">{session.ref.owner}/{session.ref.repo} #{session.ref.number} · <ReviewModel /></span>
+		<span class="faint mono"
+			>{session.local ? localName(session.ref.repo) : `${session.ref.owner}/${session.ref.repo} #${session.ref.number}`} · <ReviewModel /></span
+		>
 
 		<ol>
 			<li>
 				<StateMark state="done" size={18} />
-				<span>Fetched the PR and its {plural(session.files.length, 'file')}</span>
+				<span>Fetched the {session.local ? 'branch' : 'PR'} and its {plural(session.files.length, 'file')}</span>
 			</li>
-			{#each STEPS as { step, label } (step)}
+			{#each steps as { step, label } (step)}
 				{@const state = generation?.steps[step]}
 				<li class:pending={!state || state.status === 'pending'} class:active={state?.status === 'active'}>
 					{#if state?.status === 'done'}

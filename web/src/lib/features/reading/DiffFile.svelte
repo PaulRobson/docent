@@ -2,6 +2,7 @@
 	import { prUrl } from '$lib/api/client';
 	import Icon from '$lib/ui/Icon.svelte';
 	import { githubUrl } from '$lib/ui/github';
+	import { isLocal } from '$lib/local/ref';
 	import { onDismiss } from '$lib/ui/dismiss';
 	import { untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
@@ -146,7 +147,8 @@
 	}
 
 	function loadOld(): Promise<void> {
-		loadingOld ??= fetch(`${prUrl(prRef)}/old-content?path=${encodeURIComponent(file.previous_filename ?? file.filename)}`)
+		const round = session.round === null ? '' : `&round=${session.round}`;
+		loadingOld ??= fetch(`${prUrl(prRef)}/old-content?path=${encodeURIComponent(file.previous_filename ?? file.filename)}${round}`)
 			.then((res) => (res.ok ? res.json() : { content: null }))
 			.then((data: { content: string | null }) => {
 				oldLines = fileLines(data.content ?? '');
@@ -615,7 +617,7 @@
 	{#if !collapsed && !file.patch}
 		<div class="diff unshown">
 			<span class="faint">{noDiffReason(file)}</span>
-			<a href={githubFile} target="_blank" rel="noreferrer">View on GitHub</a>
+			{#if !isLocal(prRef.owner)}<a href={githubFile} target="_blank" rel="noreferrer">View on GitHub</a>{/if}
 		</div>
 	{:else if !collapsed}
 		<div class="diff">

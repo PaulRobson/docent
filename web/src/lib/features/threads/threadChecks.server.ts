@@ -2,10 +2,11 @@ import { database, getRecord, keyFor } from '../../storage/store.server.js';
 import { persistent } from '../../storage/persistent.server.js';
 import { fetchGitHubComments } from '../../github/comments.server.js';
 import { fetchPrFiles, fetchPrMeta, type PrFile } from '../../github/github.server.js';
-import { changesBetween } from '../../github/repoCache.server.js';
+import { changesBetween, prHead } from '../../github/repoCache.server.js';
 import { codeIn, nearestHunk, parseFilePatch } from '../reading/diff/parse.js';
 import { noteWhere, type GitHubThread, type ThreadCheck } from '../../types.js';
 import { checkThread, type ThreadToCheck } from './checkThreads.server.js';
+import { isLocal } from '../../local/ref.js';
 
 // The GitHub threads on a PR, and what checking them found, whether or not
 // it's being reviewed: from the start page as much as a round's Overview.
@@ -90,6 +91,7 @@ function codeNow(file: PrFile | undefined, thread: GitHubThread): string {
 }
 
 export async function prThreads(owner: string, repo: string, number: string): Promise<PrThreads> {
+	if (isLocal(owner)) return { threads: [], checks: {}, head: await prHead(owner, repo, number) };
 	const { threads, head, author } = await read(owner, repo, number);
 	return { threads, checks: checksOf(keyFor(owner, repo, number)), head, ...(author ? { author } : {}) };
 }
@@ -97,6 +99,7 @@ export async function prThreads(owner: string, repo: string, number: string): Pr
 // Checks the threads asked for, each saved as it's made - marked as
 // checking until then - so they land whether or not anything's waiting.
 export async function startChecks(owner: string, repo: string, number: string, ids: string[], model: string | undefined, mcpUrl: string): Promise<number> {
+	if (isLocal(owner)) throw new Error('A local branch has no threads to check.');
 	const key = keyFor(owner, repo, number);
 	const { threads, files, head } = await read(owner, repo, number);
 	const chosen = threads.filter((t) => ids.includes(t.id));

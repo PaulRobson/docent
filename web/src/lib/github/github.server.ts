@@ -1,11 +1,16 @@
 import { changesBetween } from './repoCache.server.js';
 import { filesInDiff } from './diffFiles.js';
 import { gh, mergeBase, pull } from './gh.server.js';
+import { isLocal } from '../local/ref.js';
+import { localRepo, localReview } from '../local/localRepos.server.js';
+import { checkRef, localCommits, localFileAt, localFiles, localGit, localHead, localMergeBase } from '../local/localGit.server.js';
+import { roundRecord } from '../storage/rounds.server.js';
 
 export type { PrFile, PrMeta } from '../types.js';
-import type { PrFile, PrMeta } from '../types.js';
+import type { PrFile, PrMeta, ReviewRange } from '../types.js';
 
 export async function fetchPrFiles(owner: string, repo: string, number: string): Promise<PrFile[]> {
+	if (isLocal(owner)) return localFiles(repo, number);
 	const stdout = await gh(['api', '--paginate', `repos/${owner}/${repo}/pulls/${number}/files?per_page=100`]);
 
 	const files = JSON.parse(stdout) as PrFile[];
@@ -33,7 +38,7 @@ export async function fetchPrFiles(owner: string, repo: string, number: string):
 
 async function cachedPatches(owner: string, repo: string, number: string, paths: string[]): Promise<Map<string, string>> {
 	const { base, head } = await pull(owner, repo, number);
-	const files = await changesBetween(owner, repo, await mergeBase(owner, repo, base, head), head, paths);
+	const files = await changesBetween(owner, repo, await mergeBase(owner, repo, number, base, head), head, paths);
 	return new Map(files.flatMap((f) => (f.patch ? [[f.filename, f.patch] as const] : [])));
 }
 
@@ -47,6 +52,10 @@ async function fetchPrPatches(owner: string, repo: string, number: string): Prom
 
 export async function fetchPrMeta(owner: string, repo: string, number: string): Promise<PrMeta> {
 	const { title, body, htmlUrl, author, head } = await pull(owner, repo, number);
+	if (isLocal(owner)) {
+		const { branch, base, path } = localReview(repo, number);
+		return { title, body, htmlUrl, head, local: { branch, base, path } };
+	}
 	return { title, body, htmlUrl, ...(author ? { author } : {}), head };
 }
 
@@ -129,6 +138,7 @@ interface RawIssueComment {
 }
 
 export async function fetchPrConversation(owner: string, repo: string, number: string): Promise<PrConversation> {
+	if (isLocal(owner)) return { prAuthor: '', reviews: [], comments: [], threads: [] };
 	const [prAuthorRes, reviewsRes, inlineRes, issueCommentsRes] = await Promise.all([
 		pull(owner, repo, number).then((p) => p.author ?? ''),
 		gh(['api', '--paginate', `repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`]),
@@ -183,11 +193,23 @@ export async function fetchPrBaseSha(owner: string, repo: string, number: string
 	return (await pull(owner, repo, number)).base;
 }
 
+// The commit the PR's old content is read at: GitHub's base, or for a local
+// branch where its head left the base, as its diff starts there. An earlier
+// round of a local branch reads where the head it was reviewed at left it,
+// and a round of some commits where its last commit left it.
+export async function fetchPrOldSha(owner: string, repo: string, number: string, round?: number): Promise<string> {
+	const { base, head } = await pull(owner, repo, number);
+	if (!isLocal(owner)) return base;
+	const { range, preparedHead } = roundRecord(owner, repo, number, round) as { range?: ReviewRange; preparedHead?: string };
+	return localMergeBase(repo, number, base, range?.to ?? (round === undefined ? head : (preparedHead ?? head)));
+}
+
 export async function fetchPrHeadSha(owner: string, repo: string, number: string): Promise<string> {
 	return (await pull(owner, repo, number)).head;
 }
 
 export async function fetchFileContentAtRef(owner: string, repo: string, ref: string, path: string): Promise<string | null> {
+	if (isLocal(owner)) return localFileAt(localRepo(repo), ref, path);
 	const encodedPath = path
 		.split('/')
 		.map((segment) => encodeURIComponent(segment))
@@ -307,9 +329,47 @@ export interface PrStatus {
 	commits: { sha: string; date: string; merge: boolean }[];
 }
 
-// Where several PRs stand on GitHub now, in one query: for the start page,
-// to order by when each was raised and tell which have had new commits.
-export async function fetchPrStatuses(prs: { owner: string; repo: string; number: string }[]): Promise<PrStatus[]> {
+type Ref = { owner: string; repo: string; number: string };
+
+// Where several PRs stand now: for the start page, to order by when each
+// was raised and tell which have had new commits. One that can't be read
+// is left out. GitHub's failing leaves out only GitHub's, and marks the
+// answer partial: they're unknown, not gone.
+export async function fetchPrStatuses(prs: Ref[]): Promise<{ statuses: PrStatus[]; partial: boolean }> {
+	const local = prs.filter((pr) => isLocal(pr.owner));
+	const remote = prs.filter((pr) => !isLocal(pr.owner));
+	let partial = false;
+	const [locals, remotes] = await Promise.all([
+		Promise.all(local.map((pr) => localStatus(pr).catch(() => null))),
+		githubStatuses(remote).catch((err) => {
+			if (!local.length) throw err;
+			partial = true;
+			return [];
+		})
+	]);
+	const key = (pr: Ref) => `${pr.owner}/${pr.repo}/${pr.number}`;
+	const found = new Map([...locals, ...remotes].flatMap((s) => (s ? [[key(s), s] as const] : [])));
+	return { statuses: prs.flatMap((pr) => found.get(key(pr)) ?? []), partial };
+}
+
+// A local branch is open as long as it's reviewed; its dates are its commits'.
+async function localStatus(pr: Ref): Promise<PrStatus> {
+	const commits = await localCommits(pr.repo, pr.number);
+	const head = await localHead(pr.repo, pr.number);
+	const out = await localGit(localRepo(pr.repo), ['show', '--no-patch', '--no-show-signature', '--format=%aI', checkRef(head)]);
+	const headDate = new Date(out.trim()).toISOString().replace('.000Z', 'Z');
+	return {
+		...pr,
+		head,
+		createdAt: commits[0]?.date ?? headDate,
+		updatedAt: headDate,
+		state: 'OPEN',
+		unresolved: 0,
+		commits: commits.slice(-100).map(({ sha, date, merge }) => ({ sha, date, merge }))
+	};
+}
+
+async function githubStatuses(prs: Ref[]): Promise<PrStatus[]> {
 	if (!prs.length) return [];
 	const fields = prs
 		.map(
@@ -358,8 +418,25 @@ export async function fetchPrStatuses(prs: { owner: string; repo: string; number
 
 // Files matching a search across a whole repository, from GitHub's code
 // search - which covers the default branch only, so it's for finding where
-// to look, not what the PR's head says.
-export async function searchRepoCode(owner: string, repo: string, query: string): Promise<string[]> {
+// to look, not what the PR's head says. A local branch's is searched at its
+// head, for any of the query's words.
+export async function searchRepoCode(owner: string, repo: string, query: string, number?: string): Promise<string[]> {
+	if (isLocal(owner)) {
+		if (number === undefined) throw new Error('Searching a local branch needs its review.');
+		const words = query.split(/\s+/).filter(Boolean);
+		if (!words.length) return [];
+		const head = await localHead(repo, number);
+		const args = ['-c', 'core.quotePath=false', 'grep', '-l', '-I', '-i', '-F', ...words.flatMap((w) => ['-e', w]), checkRef(head), '--'];
+		const out = await localGit(localRepo(repo), args).catch((err) => {
+			if ((err as { code?: number }).code === 1) return '';
+			throw err;
+		});
+		return out
+			.split('\n')
+			.filter(Boolean)
+			.slice(0, 50)
+			.map((line) => line.slice(head.length + 1));
+	}
 	const stdout = await gh(['api', '-X', 'GET', 'search/code', '-f', `q=${query} repo:${owner}/${repo}`, '-f', 'per_page=50', '--jq', '.items[].path']);
 	return stdout.split('\n').filter(Boolean);
 }

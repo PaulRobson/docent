@@ -11,7 +11,7 @@ export function filesInDiff(diff: string): PrFile[] {
 		const header = first < 0 ? lines : lines.slice(0, first);
 		const moved = valueOf(header, 'rename from ');
 		// A moved file is named by where it went; a deleted one only on its old side.
-		const filename = valueOf(header, 'rename to ') ?? pathIn(header, '+++ b/') ?? pathIn(header, '--- a/') ?? binaryPath(header);
+		const filename = valueOf(header, 'rename to ') ?? pathIn(header, '+++ b/') ?? pathIn(header, '--- a/') ?? binaryPath(header) ?? samePathIn(header[0]);
 		if (!filename) return [];
 		const patch = first < 0 ? undefined : lines.slice(first).join('\n');
 		const rows = patch?.split('\n') ?? [];
@@ -34,20 +34,42 @@ export function filesInDiff(diff: string): PrFile[] {
 	});
 }
 
-// Git quotes a path with unusual characters, and ends one with spaces in a tab.
-const unquote = (path: string) => (path.startsWith('"') && path.endsWith('"') ? path.slice(1, -1) : path);
+const ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+
+// Git quotes a path with unusual characters as C does, writing other
+// bytes of a name in UTF-8 as octal.
+function unquote(path: string): string {
+	if (path.length < 2 || !path.startsWith('"') || !path.endsWith('"')) return path;
+	const encoder = new TextEncoder();
+	const bytes = [...path.slice(1, -1).matchAll(/\\([0-7]{3}|[\s\S])|[^\\]+/g)].flatMap(([text, escaped]) =>
+		escaped === undefined ? [...encoder.encode(text)] : /^[0-7]{3}$/.test(escaped) ? [parseInt(escaped, 8)] : [ESCAPES[escaped] ?? escaped.charCodeAt(0)]
+	);
+	return new TextDecoder().decode(new Uint8Array(bytes));
+}
 
 function valueOf(header: string[], prefix: string): string | undefined {
 	const line = header.find((l) => l.startsWith(prefix));
 	return line ? unquote(line.slice(prefix.length)) : undefined;
 }
 
-// The path on a "+++ b/..." or "--- a/..." line.
+// The path on a "+++ b/..." or "--- a/..." line. Git ends one with spaces in a tab.
 function pathIn(header: string[], marker: '+++ b/' | '--- a/'): string | undefined {
 	const [sign, side] = marker.split(' ');
 	const line = header.find((l) => l.startsWith(marker) || l.startsWith(`${sign} "${side}`));
 	const path = line?.slice(sign.length + 1).replace(/\t$/, '');
-	return path?.startsWith('"') ? path.slice(side.length + 1, -1) : path?.slice(side.length);
+	return path === undefined ? undefined : unquote(path).slice(side.length);
+}
+
+// The path on a "diff --git a/<p> b/<p>" line, for a file whose section has
+// no other: added or deleted empty, or only its mode changed. Both sides
+// name the same path, which tells where one ends when it has spaces.
+function samePathIn(line: string): string | undefined {
+	if (!line.startsWith('diff --git ')) return undefined;
+	const quoted = line.match(/^diff --git "a\/(.*)" "b\/(.*)"$/);
+	if (quoted) return unquote(`"${quoted[2]}"`);
+	const sides = line.slice('diff --git '.length);
+	const path = sides.slice(2, (sides.length - 1) / 2);
+	return sides === `a/${path} b/${path}` && path ? path : undefined;
 }
 
 function binaryPath(header: string[]): string | undefined {

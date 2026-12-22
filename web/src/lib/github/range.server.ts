@@ -5,6 +5,8 @@ import { gh, mergeBase } from './gh.server.js';
 import { parseFilePatch } from '../features/reading/diff/parse.js';
 import { roundRecord } from '../storage/rounds.server.js';
 import type { PrCommit, ReviewRange } from '../types.js';
+import { isLocal } from '../local/ref.js';
+import { localCommits } from '../local/localGit.server.js';
 
 // Reviewing some of a PR's commits: the PR as it stands at the range's last
 // commit, shown only where the range changed it. That's the end result, not
@@ -19,6 +21,7 @@ import type { PrCommit, ReviewRange } from '../types.js';
 // The PR's own commits, oldest first. A merge commit is marked, for the
 // range picker to leave out: it brings in the base branch's work.
 export async function fetchPrCommits(owner: string, repo: string, number: string): Promise<PrCommit[]> {
+	if (isLocal(owner)) return localCommits(repo, number);
 	const stdout = await gh([
 		'api',
 		'--paginate',
@@ -58,7 +61,7 @@ export async function fetchReviewFiles(owner: string, repo: string, number: stri
 		pr.map((f) => f.filename)
 	).catch((err) => {
 		if (!range.rebased) throw err;
-		throw new Error(`GitHub no longer has ${range.after.slice(0, 7)}, the commit the round before read up to, so what changed since can't be told.`);
+		throw new Error(`The repo no longer has ${range.after.slice(0, 7)}, the commit the round before read up to, so what changed since can't be told.`);
 	});
 	return scopeToRange(pr, changed);
 }
@@ -79,12 +82,23 @@ export async function fetchReviewHead(owner: string, repo: string, number: strin
 	return range?.to ?? fetchPrHeadSha(owner, repo, number);
 }
 
+// The commit a round was reviewed at, and all the PR's files there: its
+// range's end, else for the latest round the head its page showed (`shown`,
+// when it says) or the PR's head now, and for an earlier one the head it
+// was prepared at.
+export async function fetchRoundFiles(owner: string, repo: string, number: string, round?: number, shown?: string): Promise<{ head: string; files: PrFile[] }> {
+	const { range, preparedHead } = roundRecord(owner, repo, number, round) as { range?: ReviewRange; preparedHead?: string };
+	const now = await fetchPrHeadSha(owner, repo, number);
+	const head = range?.to ?? (round === undefined ? (shown ?? now) : (preparedHead ?? now));
+	return { head, files: await (head === now ? fetchPrFiles(owner, repo, number) : prFilesAt(owner, repo, number, head)) };
+}
+
 // The PR's files as they were at an earlier commit: what it changed since
 // it left the base branch. Only where it left is asked of GitHub's compare,
 // whose list of files stops at 300.
 async function prFilesAt(owner: string, repo: string, number: string, to: string): Promise<PrFile[]> {
 	const base = await fetchPrBaseSha(owner, repo, number);
-	return changesBetween(owner, repo, await mergeBase(owner, repo, base, to), to);
+	return changesBetween(owner, repo, await mergeBase(owner, repo, number, base, to), to);
 }
 
 // Both diffs number new lines as the range's last commit has them, so a PR
