@@ -83,6 +83,26 @@
 	const keptInline = $derived(inline.filter((c) => c.included).length);
 	const keptInBody = $derived(inBody.filter((c) => c.included).length);
 
+	// The review as plain text to paste elsewhere: its body, then each comment
+	// by file and lines, without the code it's on.
+	function reviewText(): string {
+		if (!draft) return '';
+		const comments = draft.comments
+			.filter((c) => c.included && c.body.trim())
+			.map((c) => {
+				const where = c.path ? `${c.path}${c.start && c.end ? `, ${describeLines(c.start, c.end)}` : ''}` : 'About the change as a whole';
+				return `${where}\n${c.body.trim()}`;
+			});
+		return [draft.summaryLeftOut ? '' : draft.summary.trim(), ...comments].filter(Boolean).join('\n\n');
+	}
+	let copied = $state(false);
+	function copyReview() {
+		navigator.clipboard.writeText(reviewText()).then(() => {
+			copied = true;
+			setTimeout(() => (copied = false), 1500);
+		});
+	}
+
 	async function review(pending = false) {
 		postError = null;
 		try {
@@ -154,15 +174,22 @@
 						: 'A last look at the review as it will appear on the PR. Reword anything before it goes out.'}
 				</p>{/if}
 		</div>
-		{#if draft && !done && !(post.stale && !readOnly)}
-			{#if post.prepareStatus.pending}
-				<span class="faint pending"><Spinner size={13} /> Preparing…</span>
-			{:else if readOnly}
-				<button class="btn" onclick={() => post.startOver()}>Start a new review</button>
-			{:else}
-				<button class="btn" onclick={() => post.prepare()}>Prepare again</button>
+		<div class="head-actions">
+			{#if draft && (draft.posted || !done)}
+				<button class="btn" title="Copy the review’s text and comments, without the code they’re on" onclick={copyReview}
+					>{copied ? 'Copied' : 'Copy review'}</button
+				>
 			{/if}
-		{/if}
+			{#if draft && !done && !(post.stale && !readOnly)}
+				{#if post.prepareStatus.pending}
+					<span class="faint pending"><Spinner size={13} /> Preparing…</span>
+				{:else if readOnly}
+					<button class="btn" onclick={() => post.startOver()}>Start a new review</button>
+				{:else}
+					<button class="btn" onclick={() => post.prepare()}>Prepare again</button>
+				{/if}
+			{/if}
+		</div>
 	</div>
 
 	{#if post.prepareStatus.error}
@@ -434,6 +461,12 @@
 		display: flex;
 		align-items: center;
 		gap: 10px;
+	}
+	.head-actions {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		flex-shrink: 0;
 	}
 	.pending {
 		display: flex;
