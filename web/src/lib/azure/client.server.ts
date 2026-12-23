@@ -13,32 +13,68 @@ const run = promisify(exec);
 const RESOURCE = '499b84ac-1321-427f-aa17-267ca6975798';
 const TIMEOUT = 60_000;
 
-const held = persistent('azure.token', () => ({ token: null as Promise<{ value: string; expiresAt: number }> | null }));
+const MINUTE = 60_000;
 
-export async function azureToken(): Promise<string> {
-	const known = await held.token?.catch(() => null);
-	if (known && known.expiresAt - Date.now() > 5 * 60_000) return known.value;
-	const asked = run(`az account get-access-token --resource ${RESOURCE} --output json`, { timeout: TIMEOUT }).then(
-		({ stdout }) => {
-			const { accessToken, expires_on } = JSON.parse(stdout) as { accessToken: string; expires_on: number };
-			return { value: accessToken, expiresAt: expires_on * 1000 };
-		},
-		() => {
-			throw new Error("Couldn't sign in to Azure DevOps. Install the Azure CLI and run az login.");
-		}
-	);
-	held.token = asked;
+interface Token {
+	value: string;
+	issuedAt: number;
+	expiresAt: number;
+}
+
+interface Held {
+	token: Promise<Token> | null;
+	// The account last seen signed in, and the one writes go out as.
+	user?: string;
+	writer?: string;
+	checked?: { at: number; done: Promise<unknown> };
+}
+
+const held = persistent('azure.token', (): Held => ({ token: null }));
+
+async function requestToken(): Promise<Token> {
+	try {
+		const { stdout } = await run(`az account get-access-token --resource ${RESOURCE} --output json`, { timeout: TIMEOUT });
+		// Azure CLIs before 2.54 give only `expiresOn`, in local time.
+		const { accessToken, expires_on, expiresOn } = JSON.parse(stdout) as { accessToken: string; expires_on?: number; expiresOn: string };
+		return { value: accessToken, issuedAt: Date.now(), expiresAt: expires_on ? expires_on * 1000 : Date.parse(expiresOn) };
+	} catch (err) {
+		const { killed, stderr } = err as { killed?: boolean; stderr?: string };
+		const why = killed ? ' The Azure CLI timed out.' : stderr?.trim() ? ` The Azure CLI said: ${stderr.trim()}` : '';
+		throw new AzureError(401, `Couldn't sign in to Azure DevOps. Install the Azure CLI and run az login.${why}`);
+	}
+}
+
+function ask(): Promise<Token> {
+	const asked = requestToken();
 	asked.catch(() => {
 		if (held.token === asked) held.token = null;
 	});
-	return (await asked).value;
+	return asked;
 }
 
-// The account the Azure CLI is signed in with, or null.
+// The token everyone shares, replaced once when it's about to expire.
+async function currentToken(): Promise<Token> {
+	const holding = (held.token ??= ask());
+	const token = await holding;
+	if (token.expiresAt - Date.now() > 5 * MINUTE) return token;
+	if (held.token === holding) held.token = ask();
+	return (held.token ??= ask());
+}
+
+export const azureToken = async (): Promise<string> => (await currentToken()).value;
+
+// The account the Azure CLI is signed in with, or null. A token held for
+// another account is dropped.
 export async function azureAccount(): Promise<{ installed: boolean; user?: string }> {
 	try {
 		const { stdout } = await run('az account show --output json', { timeout: 20_000 });
-		return { installed: true, user: (JSON.parse(stdout) as { user?: { name?: string } }).user?.name };
+		const user = (JSON.parse(stdout) as { user?: { name?: string } }).user?.name;
+		if (user) {
+			if (held.user && held.user !== user) held.token = null;
+			held.user = user;
+			held.writer ??= user;
+		}
+		return { installed: true, user };
 	} catch {
 		return {
 			installed: await run('az version', { timeout: 20_000 }).then(
@@ -47,6 +83,18 @@ export async function azureAccount(): Promise<{ installed: boolean; user?: strin
 			)
 		};
 	}
+}
+
+// Refuses a write once the Azure CLI has changed account, as the page still
+// shows the one before. Writes sent together are all refused; the next ones
+// go out as the new account.
+export async function confirmAccount(): Promise<void> {
+	const { writer } = held;
+	if (!held.checked || Date.now() - held.checked.at >= MINUTE) held.checked = { at: Date.now(), done: azureAccount() };
+	await held.checked.done;
+	if (!writer || !held.user || held.user === writer) return;
+	held.writer = held.user;
+	throw new AzureError(409, `The Azure CLI is now signed in as ${held.user}, so nothing was sent. Reload the page to go on as that account.`);
 }
 
 export class AzureError extends Error {
@@ -67,16 +115,26 @@ export interface AzureRequest {
 async function send(org: string, path: string, { method = 'GET', query = {}, body }: AzureRequest = {}): Promise<Response> {
 	const params = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
 	if (!params.has('api-version')) params.set('api-version', '7.1');
-	const res = await fetch(`https://dev.azure.com/${org}/${path}?${params}`, {
-		method,
-		// Without a sign-in it accepts, Azure DevOps answers with its login page.
-		redirect: 'manual',
-		headers: { Authorization: `Bearer ${await azureToken()}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-		...(body === undefined ? {} : { body: JSON.stringify(body) }),
-		signal: AbortSignal.timeout(TIMEOUT)
-	});
+	const token = await currentToken();
+	const request = () =>
+		fetch(`https://dev.azure.com/${org}/${path}?${params}`, {
+			method,
+			// Without a sign-in it accepts, Azure DevOps answers with its login page.
+			redirect: 'manual',
+			headers: { Authorization: `Bearer ${token.value}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+			...(body === undefined ? {} : { body: JSON.stringify(body) }),
+			signal: AbortSignal.timeout(TIMEOUT)
+		});
+	let res = await request();
+	if (res.status === 429 && method === 'GET') {
+		const seconds = Math.min(Number(res.headers.get('retry-after')) || 1, 30);
+		await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+		res = await request();
+	}
 	if (res.status === 401 || res.status === 203 || (res.status >= 300 && res.status < 400)) {
-		held.token = null;
+		// Expired early, so the next call replaces it. One just issued is kept, as
+		// the Azure CLI would only give the same one again.
+		if (Date.now() - token.issuedAt > MINUTE) token.expiresAt = 0;
 		throw new AzureError(401, `Azure DevOps didn't accept your Azure CLI sign-in for ${org}. Run az login with an account that can open it.`);
 	}
 	if (!res.ok) {

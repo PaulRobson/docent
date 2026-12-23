@@ -4,7 +4,7 @@ import type { ConversationEntry, InlineThread, PrConversation, PrStatus, ReviewE
 import type { ReviewEvent, ReviewPayload } from '../features/posting/postReview.server.js';
 import { persistent } from '../storage/persistent.server.js';
 import type { AutoMerge, PrCommit, PrRef } from '../types.js';
-import { AzureError, azureGit, azureList, azureOrg, azureText } from './client.server.js';
+import { AzureError, azureGit, azureList, azureOrg, azureText, azureToken, confirmAccount } from './client.server.js';
 import { azurePrUrl, azureRepo } from './ref.js';
 
 // An Azure DevOps PR, read and written in the shapes GitHub's are.
@@ -144,19 +144,23 @@ export async function azureFileAt(owner: string, repo: string, sha: string, path
 	return azureText(owner, repo, 'items', query).catch(() => null);
 }
 
-// Who's signed in to an organization, asked once; asked again if that failed.
-const viewers = persistent('azure.viewers', () => new Map<string, Promise<Identity>>());
+// Who's signed in to an organization, asked once for each token; asked again
+// if that failed.
+const viewers = persistent('azure.viewers', () => new Map<string, { token: string; who: Promise<Identity> }>());
 
-export function azureViewer(owner: string, repo: string): Promise<Identity> {
+export async function azureViewer(owner: string, repo: string): Promise<Identity> {
 	const { org } = azureRepo(owner, repo);
+	const token = await azureToken();
 	const known = viewers.get(org);
-	if (known) return known;
-	const asked = azureOrg<{ authenticatedUser: { id: string; customDisplayName?: string; providerDisplayName: string } }>(org, '_apis/connectionData', {
+	if (known?.token === token) return known.who;
+	const who = azureOrg<{ authenticatedUser: { id: string; customDisplayName?: string; providerDisplayName: string } }>(org, '_apis/connectionData', {
 		query: { 'api-version': '7.1-preview' }
 	}).then(({ authenticatedUser: me }) => ({ id: me.id, displayName: me.customDisplayName ?? me.providerDisplayName }));
-	viewers.set(org, asked);
-	asked.catch(() => viewers.delete(org));
-	return asked;
+	viewers.set(org, { token, who });
+	who.catch(() => {
+		if (viewers.get(org)?.who === who) viewers.delete(org);
+	});
+	return who;
 }
 
 const RESOLVED = ['fixed', 'wontFix', 'closed', 'byDesign'];
@@ -294,6 +298,7 @@ export async function azureStatus(ref: PrRef): Promise<PrStatus | null> {
 
 // Replies to, resolves or reopens a thread.
 export async function changeAzureThread({ owner, repo, number }: PrRef, thread: string, change: { resolved?: boolean; reply?: string }): Promise<void> {
+	await confirmAccount();
 	const path = `pullRequests/${number}/threads/${encodeURIComponent(thread)}`;
 	if (change.reply)
 		await azureGit(owner, repo, `${path}/comments`, { method: 'POST', body: { content: change.reply, parentCommentId: 1, commentType: 'text' } });
@@ -359,6 +364,7 @@ export const azurePostedSince = (ref: PrRef, since: number): string | null => ((
 // are deleted again, leaving nothing for another try to repeat. The vote
 // goes last, as it can complete the PR.
 export async function postAzureReview(ref: PrRef, payload: ReviewPayload): Promise<{ url: string }> {
+	await confirmAccount();
 	const { owner, repo, number } = ref;
 	const threads = `pullRequests/${number}/threads`;
 	const [iterations, me] = await Promise.all([iterationsOf(ref), azureViewer(owner, repo)]);

@@ -1,3 +1,4 @@
+import { promisify } from 'node:util';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchPrStatuses, withoutReviews } from '../github/github.server';
 import { azureComments, azureConversation, azurePostedSince, postAzureReview, threadToPost } from './pr.server';
@@ -9,7 +10,14 @@ vi.hoisted(() => {
 	process.env.DOCENT_DATA_DIR = `${process.env.DOCENT_DATA_DIR}-azure`;
 });
 
-vi.mock('./client.server', async (importOriginal) => ({ ...(await importOriginal<typeof import('./client.server')>()), azureToken: async () => 'token' }));
+vi.mock('node:child_process', async (importOriginal) => {
+	const az = async (command: string) => ({
+		stdout: JSON.stringify(
+			command.startsWith('az account show') ? { user: { name: 'bob@acme.test' } } : { accessToken: 'token', expires_on: Date.now() / 1000 + 3600 }
+		)
+	});
+	return { ...(await importOriginal<typeof import('node:child_process')>()), exec: Object.assign(() => {}, { [promisify.custom]: az }) };
+});
 
 const ref = { owner: '_azure.acme.Shop', repo: 'Web', number: '7' };
 
