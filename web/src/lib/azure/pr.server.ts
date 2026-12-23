@@ -391,6 +391,8 @@ interface Attempt {
 	id: string;
 	sent: string;
 	resumed: boolean;
+	// Its vote was sent and the answer lost, so it may still arrive.
+	voteOpen: boolean;
 }
 
 interface Made {
@@ -407,7 +409,7 @@ const unfinished = persistent('azure.unfinished', () => new Map<string, Attempt>
 function takeAttempt(ref: PrRef, sent: string): Attempt {
 	const kept = unfinished.get(keyOf(ref));
 	unfinished.delete(keyOf(ref));
-	return kept?.sent === sent ? kept : { id: crypto.randomUUID(), sent, resumed: false };
+	return kept?.sent === sent ? kept : { id: crypto.randomUUID(), sent, resumed: false, voteOpen: false };
 }
 
 const POST_MARK = 'Docent.Post';
@@ -419,9 +421,9 @@ async function threadsMade(ref: PrRef, { id }: Attempt): Promise<Made[]> {
 	});
 }
 
-// Whether Azure DevOps turned a request down. After any other error, it may
-// still have done what it was asked.
-const isRefusal = (err: unknown) => err instanceof AzureError && err.status < 500;
+// Whether Azure DevOps turned a request down for good. After any other error,
+// it may still have done what it was asked, or would if asked again.
+const isRefusal = (err: unknown): err is AzureError => err instanceof AzureError && err.status < 500 && err.status !== 408 && err.status !== 429;
 
 const LOOK_AFTER = [500, 1500, 2500];
 
@@ -452,6 +454,13 @@ function postThread(ref: PrRef, attempt: Attempt, index: number, thread: object)
 const hasVote = async (ref: PrRef, me: Identity, vote: number) =>
 	!!(await rawPull(ref)).reviewers?.some((r) => plainId(r.id) === plainId(me.id) && r.vote === vote);
 
+// Whether a vote sent earlier is there. Failing to read it isn't a refusal of
+// the review, whatever the error.
+const voteArrived = (ref: PrRef, me: Identity, vote: number) =>
+	hasVote(ref, me, vote).catch((cause) => {
+		throw new Error("Couldn't read the vote.", { cause });
+	});
+
 async function castVote(ref: PrRef, me: Identity, vote: number): Promise<void> {
 	await writeOrFind(
 		async () => {
@@ -462,23 +471,24 @@ async function castVote(ref: PrRef, me: Identity, vote: number): Promise<void> {
 	);
 }
 
-// Deletes what a refused attempt posted, so another try doesn't repeat it. A
-// resumed one's threads are read again, as an earlier post may arrive late.
-async function undo(ref: PrRef, attempt: Attempt, made: Made[], refusal: Error): Promise<never> {
+// Deletes what a refused attempt posted, and gives how many threads it
+// couldn't delete. A resumed one's threads are read again, as an earlier post
+// may arrive late.
+async function undo(ref: PrRef, attempt: Attempt, made: Made[]): Promise<number> {
 	const late = attempt.resumed ? await threadsMade(ref, attempt).catch(() => []) : [];
 	const ids = new Set([...made, ...late].map((m) => m.id));
 	const undone = await Promise.allSettled(
 		[...ids].map((id) => azureGit(ref.owner, ref.repo, `pullRequests/${ref.number}/threads/${id}/comments/1`, { method: 'DELETE' }))
 	);
-	const left = undone.filter((r) => r.status === 'rejected').length;
-	if (!left) throw refusal;
-	throw new Error(`${refusal.message} ${left} of its comments had already been posted and couldn't be deleted again: delete them on the PR before you retry.`);
+	return undone.filter((r) => r.status === 'rejected').length;
 }
+
+const CARRY_ON = 'Posting it again from Docent carries on where this left off.';
 
 // Posts a review as a thread per comment, one for its body, and a vote, which
 // goes last as it can complete the PR. If one is refused, those before it are
-// deleted. If an answer is lost they stay, as a vote that arrives late must
-// keep its comments.
+// deleted. If an answer is lost they stay, and once that's the vote's they
+// always do, as a vote that arrives late must keep its comments.
 export async function postAzureReview(ref: PrRef, payload: ReviewPayload): Promise<{ url: string }> {
 	await confirmAccount();
 	const [iterations, me] = await Promise.all([iterationsOf(ref), azureViewer(ref.owner, ref.repo)]);
@@ -490,6 +500,10 @@ export async function postAzureReview(ref: PrRef, payload: ReviewPayload): Promi
 
 	const attempt = takeAttempt(ref, JSON.stringify([me.id, payload]));
 	const keep = () => unfinished.set(keyOf(ref), { ...attempt, resumed: true });
+	const done = () => {
+		posted.set(keyOf(ref), Date.now());
+		return { url: azurePrUrl(ref) };
+	};
 	const made = attempt.resumed
 		? await threadsMade(ref, attempt).catch((err) => {
 				keep();
@@ -499,20 +513,26 @@ export async function postAzureReview(ref: PrRef, payload: ReviewPayload): Promi
 	const missing = () => threads.flatMap((_, index) => (made.some((m) => m.index === index) ? [] : [index]));
 	try {
 		for (const index of missing()) made.push(await postThread(ref, attempt, index, threads[index]));
-		// An earlier vote may have arrived late, and completed the PR.
-		const voted = !!vote && attempt.resumed && (await hasVote(ref, me, vote).catch(() => false));
-		if (vote && !voted) await castVote(ref, me, vote);
+		if (vote && !(attempt.voteOpen && (await voteArrived(ref, me, vote)))) await castVote(ref, me, vote);
 	} catch (err) {
-		if (isRefusal(err)) return undo(ref, attempt, made, err as Error);
-		keep();
+		if (isRefusal(err)) {
+			if (!attempt.voteOpen) {
+				const stuck = await undo(ref, attempt, made);
+				if (!stuck) throw err;
+				keep();
+				throw new Error(`${err.message} ${stuck} of its comments had already been posted and couldn't be deleted again. ${CARRY_ON}`);
+			}
+			if (await hasVote(ref, me, vote!).catch(() => false)) return done();
+			keep();
+			throw new Error(`${err.message}${threads.length ? ' Its comments are still on the PR.' : ''} ${CARRY_ON}`);
+		}
 		const left = missing().length;
+		// With every thread there, it was the vote whose answer was lost.
+		attempt.voteOpen ||= !left;
+		keep();
 		const there = threads.length - left;
 		const count = threads.length ? ` ${there} of its ${threads.length} comments ${there === 1 ? 'is' : 'are'} posted.` : '';
-		throw new Error(
-			`Azure DevOps didn't confirm the review.${count} ${left ? 'The next one' : 'Your vote'} may still appear. Posting it again from Docent carries on where this left off.`,
-			{ cause: err }
-		);
+		throw new Error(`Azure DevOps didn't confirm the review.${count} ${left ? 'The next one' : 'Your vote'} may still appear. ${CARRY_ON}`, { cause: err });
 	}
-	posted.set(keyOf(ref), Date.now());
-	return { url: azurePrUrl(ref) };
+	return done();
 }

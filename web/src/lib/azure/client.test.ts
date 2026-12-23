@@ -89,6 +89,7 @@ describe('the token', () => {
 	});
 
 	it("says what the Azure CLI said when it couldn't, and asks again next time", async () => {
+		await client.azureAccount();
 		az.mockRejectedValueOnce(Object.assign(new Error('Command failed'), { stderr: '\nERROR: AADSTS700082: expired.\n' }));
 		await expect(client.azureToken()).rejects.toMatchObject({
 			status: 401,
@@ -132,6 +133,27 @@ describe('another account', () => {
 		expect(requests).toEqual([]);
 		await pr.changeAzureThread(ref, '1', { resolved: true });
 		expect(writes().map((r) => r.token)).toEqual(['bob-2']);
+	});
+
+	it('is noticed on the first write when Docent started signed out', async () => {
+		az.mockRejectedValueOnce(new Error('Please run az login'));
+		await client.azureAccount();
+		for (let i = 0; i < 3; i++) await pr.azureViewer(ref.owner, ref.repo);
+		expect(asked('show')).toBe(2);
+		user = 'bob';
+		await expect(pr.changeAzureThread(ref, '1', { resolved: true })).rejects.toThrow('signed in as bob');
+		expect(writes()).toEqual([]);
+	});
+
+	it("stops a write when it can't be read, and is read again for the next", async () => {
+		await pr.changeAzureThread(ref, '1', { resolved: true });
+		requests = [];
+		vi.advanceTimersByTime(60_000);
+		az.mockRejectedValueOnce(Object.assign(new Error('Command failed'), { killed: true }));
+		await expect(pr.changeAzureThread(ref, '1', { resolved: true })).rejects.toThrow('nothing was sent');
+		expect(requests).toEqual([]);
+		await pr.changeAzureThread(ref, '1', { resolved: true });
+		expect(writes()).toHaveLength(1);
 	});
 
 	it('is looked for at most once a minute', async () => {

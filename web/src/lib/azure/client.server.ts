@@ -26,12 +26,14 @@ interface Held {
 	// The account last seen signed in, and the one writes go out as.
 	user?: string;
 	writer?: string;
-	checked?: { at: number; done: Promise<unknown> };
+	checked?: { at: number; done: ReturnType<typeof azureAccount> };
 }
 
 const held = persistent('azure.token', (): Held => ({ token: null }));
 
 async function requestToken(): Promise<Token> {
+	// Read before the token, so a change of account from here on is noticed.
+	if (!held.user) await azureAccount();
 	try {
 		const { stdout } = await run(`az account get-access-token --resource ${RESOURCE} --output json`, { timeout: TIMEOUT });
 		// Azure CLIs before 2.54 give only `expiresOn`, in local time.
@@ -87,13 +89,17 @@ export async function azureAccount(): Promise<{ installed: boolean; user?: strin
 }
 
 // Refuses a write when the Azure CLI has changed account, as the page still
-// shows the one before. `writer` is read before the wait, so writes sent
-// together are all refused.
+// shows the one before, or when its account can't be read. `writer` is read
+// before the wait, so writes sent together are all refused.
 export async function confirmAccount(): Promise<void> {
 	const { writer } = held;
 	if (!held.checked || Date.now() - held.checked.at >= MINUTE) held.checked = { at: Date.now(), done: azureAccount() };
-	await held.checked.done;
-	if (!writer || !held.user || held.user === writer) return;
+	const { checked } = held;
+	if (!(await checked.done).user) {
+		if (held.checked === checked) held.checked = undefined;
+		throw new AzureError(401, "Couldn't read which account the Azure CLI is signed in with, so nothing was sent. Run az login, then try again.");
+	}
+	if (!writer || held.user === writer) return;
 	held.writer = held.user;
 	throw new AzureError(409, `The Azure CLI is now signed in as ${held.user}, so nothing was sent. Reload the page to go on as that account.`);
 }
@@ -133,8 +139,8 @@ async function send(org: string, path: string, { method = 'GET', query = {}, bod
 		res = await request();
 	}
 	if (res.status === 401 || res.status === 203 || (res.status >= 300 && res.status < 400)) {
-		// A token just issued is kept, as the Azure CLI would only give the same
-		// one again.
+		// Makes the next call replace the token. One just issued is kept, as the
+		// Azure CLI would only give the same one again.
 		if (Date.now() - token.issuedAt > MINUTE) token.expiresAt = 0;
 		throw new AzureError(401, `Azure DevOps didn't accept your Azure CLI sign-in for ${org}. Run az login with an account that can open it.`);
 	}

@@ -87,7 +87,8 @@ const lines = (from: number, to: number) => ({ threadContext: { filePath: '/src/
 
 let calls: { method: string; path: string; body?: any }[];
 let threads: object[];
-let refuse: (method: string, path: string, nth: number) => boolean;
+// Whether a request is refused, or the status it's refused with.
+let refuse: (method: string, path: string, nth: number) => boolean | number;
 let commits: string[];
 let pullFields: object;
 let bobsVote: number;
@@ -106,7 +107,8 @@ beforeEach(() => {
 		const path = url.pathname.replace('/acme/Shop/_apis/git/repositories/Web/', '');
 		calls.push({ method, path, ...(init.body ? { body: JSON.parse(init.body as string) } : {}) });
 		const nth = calls.filter((c) => c.method === method && c.path === path).length;
-		if (refuse(method, path, nth)) return Response.json({ message: 'TF400000: Refused.' }, { status: 403 });
+		const refused = refuse(method, path, nth);
+		if (refused) return Response.json({ message: 'TF400000: Refused.' }, { status: refused === true ? 403 : refused });
 		if (path.startsWith('pullRequests/404')) return Response.json({ message: 'Not found' }, { status: 404 });
 		if (method === 'POST') {
 			threads.push({ ...JSON.parse(init.body as string), id });
@@ -329,6 +331,7 @@ describe('a review whose answer was lost', () => {
 		await expect(postAzureReview(pr, payload)).rejects.toThrow(message);
 		const from = calls.findLastIndex((c) => c.method === method);
 		expect(calls.slice(from + 1).map((c) => c.method)).toEqual(['GET', 'GET', 'GET']);
+		expect(wrote('DELETE')).toEqual([]);
 		expect(azurePostedSince(pr, 0)).toBeNull();
 	});
 
@@ -361,6 +364,67 @@ describe('a review whose answer was lost', () => {
 		await postAzureReview(pr, payload);
 		expect(said()).toHaveLength(3);
 		expect(wrote('PUT')).toHaveLength(1);
+	});
+
+	it.each([401, 403, 429, 500])("keeps a review whose vote may have landed when that can't be read (%i)", async (status) => {
+		lose = { method: 'PUT', nth: 1, lands: false };
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('carries on');
+		bobsVote = 10;
+		refuse = (method, path) => method === 'PUT' || (path === `pullRequests/${pr.number}` && status);
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('Your vote may still appear.');
+		expect(wrote('PUT')).toHaveLength(1);
+		expect(wrote('DELETE')).toEqual([]);
+		refuse = () => false;
+		await postAzureReview(pr, payload);
+		expect(said()).toHaveLength(3);
+	});
+
+	it('is posted when its vote lands just before another is refused', async () => {
+		lose = { method: 'PUT', nth: 1, lands: false };
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('carries on');
+		refuse = (method) => {
+			if (method === 'PUT') bobsVote = 10;
+			return method === 'PUT';
+		};
+		await postAzureReview(pr, payload);
+		expect(wrote('PUT')).toHaveLength(2);
+		expect(wrote('DELETE')).toEqual([]);
+		expect(azurePostedSince(pr, 0)).not.toBeNull();
+	});
+
+	it('keeps its comments however often it is refused, once its vote may land', async () => {
+		lose = { method: 'PUT', nth: 1, lands: false };
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('carries on');
+		refuse = (method) => method === 'PUT';
+		for (let i = 0; i < 2; i++) await expect(postAzureReview(pr, payload)).rejects.toThrow(/^TF400000: Refused\. Its comments are still on the PR\./);
+		expect(wrote('DELETE')).toEqual([]);
+		refuse = () => false;
+		await postAzureReview(pr, payload);
+		expect(said()).toHaveLength(3);
+	});
+
+	it.each([
+		['POST', 408],
+		['POST', 429],
+		['PUT', 408],
+		['PUT', 429]
+	])('is carried on when a %s is put off with a %i', async (method, status) => {
+		refuse = (m, _, nth) => m === method && nth === (method === 'POST' ? 2 : 1) && status;
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('carries on');
+		expect(wrote('DELETE')).toEqual([]);
+		await postAzureReview(pr, payload);
+		expect(threads.map((t) => (t as RawThread).comments[0].content)).toEqual(['One', 'Two', 'Overall']);
+		expect(attempts()).toHaveLength(1);
+	});
+
+	it("doesn't repeat the comments it couldn't delete", async () => {
+		refuse = (method, path) => method === 'PUT' || (method === 'DELETE' && !path.includes('/100/'));
+		await expect(postAzureReview(pr, payload)).rejects.toThrow(/^TF400000: Refused\. 2 of its comments .*couldn't be deleted/);
+		Object.assign((threads[0] as RawThread).comments[0], { isDeleted: true });
+		refuse = () => false;
+		await postAzureReview(pr, payload);
+		expect(said(3)).toEqual(['One']);
+		expect(attempts()).toHaveLength(1);
 	});
 
 	it('posts a thread again that was deleted since', async () => {
