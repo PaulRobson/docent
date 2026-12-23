@@ -114,8 +114,8 @@ export async function azureMergeBase(owner: string, repo: string, base: string, 
 	return value[0].commitId;
 }
 
-// Commits' parents, which a PR's list of commits leaves out. A commit's id
-// covers its parents, so each is asked for once and kept for every repo.
+// Commits' parents, which a PR's list of commits leaves out. Kept by
+// id alone, as a commit's id covers its parents in every repo.
 const db = persistent('azure-tables', () => {
 	const opened = database();
 	opened.exec(`
@@ -158,8 +158,8 @@ export async function azureFileAt(owner: string, repo: string, sha: string, path
 	return azureText(owner, repo, 'items', query).catch(() => null);
 }
 
-// Who's signed in to an organization, asked once for each token; asked again
-// if that failed.
+// Who's signed in to each organization, kept with the token it was asked
+// with, as a new token can be another account's.
 const viewers = persistent('azure.viewers', () => new Map<string, { token: string; who: Promise<Identity> }>());
 
 export async function azureViewer(owner: string, repo: string): Promise<Identity> {
@@ -234,8 +234,7 @@ export function azureReviews(raw: Pick<RawPull, 'reviewers' | 'creationDate'>, t
 const entryOf = (c: RawThread['comments'][number]) => ({ author: c.author.displayName, body: c.content!, createdAt: c.publishedDate });
 
 // A thread on a file, placed at the latest iteration. One left on an earlier
-// iteration is there only when its lines were tracked to the latest one;
-// otherwise they've changed since.
+// iteration is outdated unless its lines were tracked to the latest one.
 export function azureThread(t: RawThread, iterations: Pick<Iteration, 'id' | 'sourceRefCommit'>[]): GitHubThread {
 	const at = t.threadContext!;
 	const { iterationContext: left, trackingCriteria: from } = t.pullRequestThreadContext ?? {};
@@ -386,7 +385,7 @@ const keyOf = ({ owner, repo, number }: PrRef) => `${owner}/${repo}/${number}`;
 
 export const azurePostedSince = (ref: PrRef, since: number): string | null => ((posted.get(keyOf(ref)) ?? -Infinity) >= since ? azurePrUrl(ref) : null);
 
-// One go at posting a review. Its threads carry its id, so they can be found
+// One try at posting a review. Its threads carry its id, so they can be found
 // on the PR when Azure DevOps' answer to posting them is lost.
 interface Attempt {
 	id: string;
@@ -399,12 +398,12 @@ interface Made {
 	id: number;
 }
 
-// Each PR's attempt whose outcome isn't known, for posting the same review
-// again to carry on from.
+// Each PR's attempt whose outcome isn't known, which posting the same review
+// again resumes.
 const unfinished = persistent('azure.unfinished', () => new Map<string, Attempt>());
 
-// Takes the PR's unfinished attempt when it sent the same, else starts one.
-// It's taken out, so two posts at once never share one.
+// Takes the PR's unfinished attempt when it sent the same review, else starts
+// one. It's removed when taken, so two posts at once never share one.
 function takeAttempt(ref: PrRef, sent: string): Attempt {
 	const kept = unfinished.get(keyOf(ref));
 	unfinished.delete(keyOf(ref));
@@ -413,7 +412,6 @@ function takeAttempt(ref: PrRef, sent: string): Attempt {
 
 const POST_MARK = 'Docent.Post';
 
-// The attempt's threads that are on the PR now.
 async function threadsMade(ref: PrRef, { id }: Attempt): Promise<Made[]> {
 	return (await threadsOf(ref)).flatMap((t) => {
 		const [attempt, index] = String(t.properties?.[POST_MARK]?.$value).split(':');
@@ -421,7 +419,8 @@ async function threadsMade(ref: PrRef, { id }: Attempt): Promise<Made[]> {
 	});
 }
 
-// Anything else leaves open whether Azure DevOps did what it was asked.
+// Whether Azure DevOps turned a request down. After any other error, it may
+// still have done what it was asked.
 const isRefusal = (err: unknown) => err instanceof AzureError && err.status < 500;
 
 const LOOK_AFTER = [500, 1500, 2500];
@@ -463,9 +462,8 @@ async function castVote(ref: PrRef, me: Identity, vote: number): Promise<void> {
 	);
 }
 
-// Deletes what a refused attempt posted, leaving nothing for another try to
-// repeat. A resumed one's threads are read again, as one from before may
-// have turned up since.
+// Deletes what a refused attempt posted, so another try doesn't repeat it. A
+// resumed one's threads are read again, as an earlier post may arrive late.
 async function undo(ref: PrRef, attempt: Attempt, made: Made[], refusal: Error): Promise<never> {
 	const late = attempt.resumed ? await threadsMade(ref, attempt).catch(() => []) : [];
 	const ids = new Set([...made, ...late].map((m) => m.id));
@@ -477,12 +475,10 @@ async function undo(ref: PrRef, attempt: Attempt, made: Made[], refusal: Error):
 	throw new Error(`${refusal.message} ${left} of its comments had already been posted and couldn't be deleted again: delete them on the PR before you retry.`);
 }
 
-// Posts a review as a thread per comment, one for its body, and a vote.
-// Azure DevOps takes each on its own, so if one is refused those before it
-// are deleted again. If it isn't known whether one was taken, they stay, as
-// a vote that arrives late must keep its comments, and posting the same
-// review again adds only what's missing. The vote goes last, as it can
-// complete the PR.
+// Posts a review as a thread per comment, one for its body, and a vote, which
+// goes last as it can complete the PR. If one is refused, those before it are
+// deleted. If an answer is lost they stay, as a vote that arrives late must
+// keep its comments.
 export async function postAzureReview(ref: PrRef, payload: ReviewPayload): Promise<{ url: string }> {
 	await confirmAccount();
 	const [iterations, me] = await Promise.all([iterationsOf(ref), azureViewer(ref.owner, ref.repo)]);
@@ -503,7 +499,7 @@ export async function postAzureReview(ref: PrRef, payload: ReviewPayload): Promi
 	const missing = () => threads.flatMap((_, index) => (made.some((m) => m.index === index) ? [] : [index]));
 	try {
 		for (const index of missing()) made.push(await postThread(ref, attempt, index, threads[index]));
-		// A vote from before may have arrived, and completed the PR.
+		// An earlier vote may have arrived late, and completed the PR.
 		const voted = !!vote && attempt.resumed && (await hasVote(ref, me, vote).catch(() => false));
 		if (vote && !voted) await castVote(ref, me, vote);
 	} catch (err) {

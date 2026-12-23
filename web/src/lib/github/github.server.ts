@@ -367,7 +367,7 @@ export async function fetchPrStatuses(prs: Ref[]): Promise<{ statuses: PrStatus[
 	return { statuses: prs.flatMap((pr) => found.get(key(pr)) ?? []), partial };
 }
 
-// Each takes several requests, so only 4 PRs are read at a time.
+// Azure DevOps PRs' statuses, read 4 at a time as each takes several requests.
 async function azureStatuses(prs: Ref[], onFailed: () => void): Promise<(PrStatus | null)[]> {
 	const waiting = [...prs];
 	const statuses: (PrStatus | null)[] = [];

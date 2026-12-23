@@ -52,7 +52,8 @@ function ask(): Promise<Token> {
 	return asked;
 }
 
-// The token everyone shares, replaced once when it's about to expire.
+// The token all requests share. Those that find it about to expire wait for
+// the same replacement.
 async function currentToken(): Promise<Token> {
 	const holding = (held.token ??= ask());
 	const token = await holding;
@@ -63,8 +64,8 @@ async function currentToken(): Promise<Token> {
 
 export const azureToken = async (): Promise<string> => (await currentToken()).value;
 
-// The account the Azure CLI is signed in with, or null. A token held for
-// another account is dropped.
+// Whether the Azure CLI is installed, and the account it's signed in with.
+// Drops a token held for another account.
 export async function azureAccount(): Promise<{ installed: boolean; user?: string }> {
 	try {
 		const { stdout } = await run('az account show --output json', { timeout: 20_000 });
@@ -85,9 +86,9 @@ export async function azureAccount(): Promise<{ installed: boolean; user?: strin
 	}
 }
 
-// Refuses a write once the Azure CLI has changed account, as the page still
-// shows the one before. Writes sent together are all refused; the next ones
-// go out as the new account.
+// Refuses a write when the Azure CLI has changed account, as the page still
+// shows the one before. `writer` is read before the wait, so writes sent
+// together are all refused.
 export async function confirmAccount(): Promise<void> {
 	const { writer } = held;
 	if (!held.checked || Date.now() - held.checked.at >= MINUTE) held.checked = { at: Date.now(), done: azureAccount() };
@@ -132,8 +133,8 @@ async function send(org: string, path: string, { method = 'GET', query = {}, bod
 		res = await request();
 	}
 	if (res.status === 401 || res.status === 203 || (res.status >= 300 && res.status < 400)) {
-		// Expired early, so the next call replaces it. One just issued is kept, as
-		// the Azure CLI would only give the same one again.
+		// A token just issued is kept, as the Azure CLI would only give the same
+		// one again.
 		if (Date.now() - token.issuedAt > MINUTE) token.expiresAt = 0;
 		throw new AzureError(401, `Azure DevOps didn't accept your Azure CLI sign-in for ${org}. Run az login with an account that can open it.`);
 	}
