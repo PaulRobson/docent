@@ -6,6 +6,8 @@ import { parseFilePatch } from '../features/reading/diff/parse.js';
 import { roundRecord } from '../storage/rounds.server.js';
 import type { PrCommit, ReviewRange } from '../types.js';
 import { isLocal } from '../local/ref.js';
+import { azureCommits } from '../azure/pr.server.js';
+import { isAzure } from '../azure/ref.js';
 import { localCommits } from '../local/localGit.server.js';
 
 // Reviewing some of a PR's commits: the PR as it stands at the range's last
@@ -22,6 +24,7 @@ import { localCommits } from '../local/localGit.server.js';
 // range picker to leave out: it brings in the base branch's work.
 export async function fetchPrCommits(owner: string, repo: string, number: string): Promise<PrCommit[]> {
 	if (isLocal(owner)) return localCommits(repo, number);
+	if (isAzure(owner)) return azureCommits({ owner, repo, number });
 	const stdout = await gh([
 		'api',
 		'--paginate',

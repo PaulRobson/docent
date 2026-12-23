@@ -2,8 +2,8 @@
 	import { goto } from '$app/navigation';
 	import InlineText from '$lib/ui/InlineText.svelte';
 	import { timeAgo, plural } from '$lib/ui/format';
-	import { githubUrl } from '$lib/ui/github';
-	import { isLocal, localName } from '$lib/local/ref';
+	import { isLocal } from '$lib/local/ref';
+	import { hostName, prLink, prName } from '$lib/ui/pr';
 	import RoundBauble from './RoundBauble.svelte';
 	import Spinner from '$lib/ui/Spinner.svelte';
 	import type { RoundBauble as Round, Row, StartPage } from './startPage.svelte';
@@ -26,14 +26,14 @@
 </script>
 
 <li>
-	<!-- The title's link covers the row; the PR's name over it opens it on GitHub. -->
+	<!-- The title's link covers the row; the PR's name over it opens it on its host. -->
 	<div class="main">
 		<span class="text">
-			<a class="title" {href}><InlineText text={pr.record.title ?? (local ? localName(pr.repo) : `#${pr.number}`)} /></a>
+			<a class="title" {href}><InlineText text={pr.record.title ?? (local ? prName(pr) : `#${pr.number}`)} /></a>
 			<span class="faint meta"
-				>{#if local}{localName(pr.repo)}{:else}<a class="github" href={githubUrl(`${pr.owner}/${pr.repo}/pull/${pr.number}`)} target="_blank" rel="noreferrer"
-						>{pr.owner}/{pr.repo} #{pr.number}</a
-					>{/if}{author ? ` · ${author}` : ''}{raised ? ` · ${timeAgo(raised, page.now)}` : ''}</span
+				>{#if local}{prName(pr)}{:else}<a class="github" href={prLink(pr)} target="_blank" rel="noreferrer">{prName(pr)}</a>{/if}{author
+					? ` · ${author}`
+					: ''}{raised ? ` · ${timeAgo(raised, page.now)}` : ''}</span
 			>
 		</span>
 	</div>
@@ -53,18 +53,18 @@
 			{#if r.deletable}<button class="delete" onclick={() => page.deleteRound(pr)}>Delete round {r.n}</button>{/if}
 		</span>
 	{/snippet}
-	<!-- Feedback on GitHub still open, to go through without opening the review. -->
+	<!-- Feedback on the PR still open, to go through without opening the review. -->
 	{#if unresolved}
 		{@const count = plural(unresolved, 'unresolved thread')}
 		<span class="round">
-			<button class="threads" aria-label="{count} on GitHub" onclick={(e) => (e.currentTarget.blur(), page.openThreads(pr))}>
+			<button class="threads" aria-label="{count} on {hostName(pr.owner)}" onclick={(e) => (e.currentTarget.blur(), page.openThreads(pr))}>
 				<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
 					><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z" /></svg
 				>
 			</button>
 			<span class="card" role="tooltip">
 				<strong><span class="mark feedback"></span>{count}</strong>
-				<span class="faint">On GitHub · click to go through them</span>
+				<span class="faint">On {hostName(pr.owner)} · click to go through them</span>
 			</span>
 		</span>
 	{/if}

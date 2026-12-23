@@ -10,10 +10,12 @@
 	import { describeLines } from '$lib/features/posting/post.svelte';
 	import { useSession } from '$lib/session/session.svelte';
 	import type { AutoMerge, ReviewComment, ReviewEvent, ReviewPayload } from '$lib/types';
+	import { isAzure } from '$lib/azure/ref';
 	import { localName } from '$lib/local/ref';
+	import { prName } from '$lib/ui/pr';
 
 	// The last look before posting: the review laid out the way the author
-	// will see it on GitHub, the review's own text first and the comments on
+	// will see it on the PR, the review's own text first and the comments on
 	// lines beneath it, every piece reworded in place.
 	const session = useSession();
 	const post = session.post;
@@ -28,8 +30,15 @@
 		{ event: 'REQUEST_CHANGES', label: 'Request changes', verb: 'requested changes' }
 	];
 	const event = $derived(EVENTS.find((e) => e.event === draft?.event) ?? EVENTS[0]);
-	const isOwnPr = $derived(!!post.people?.viewer && post.people.viewer === post.people.author);
+	const isOwnPr = $derived(post.ownPr);
 	const local = session.local;
+	const azure = isAzure(session.ref.owner);
+	// What an outcome does on Azure DevOps, which has votes instead.
+	const VOTES: Record<ReviewEvent, string> = {
+		COMMENT: 'Your vote stays as it is.',
+		APPROVE: 'Your vote is set to Approved.',
+		REQUEST_CHANGES: 'Your vote is set to Waiting for author.'
+	};
 	// What goes out: on your own PR, GitHub takes only a comment.
 	const sent = $derived(isOwnPr ? EVENTS[0] : event);
 
@@ -52,7 +61,7 @@
 	// merges once its other requirements are met, with no one looking again.
 	const METHODS: Record<AutoMerge['method'], string> = { merge: 'merge', squash: 'squash and merge', rebase: 'rebase and merge' };
 	const autoMergeNote = (a: AutoMerge) =>
-		`Auto-merge is on for this PR (turned on${a.by ? ` by ${a.by}` : ''} to ${METHODS[a.method] ?? 'merge'}). Approving may merge it straight away, once its required checks pass.`;
+		`${azure ? 'Auto-complete' : 'Auto-merge'} is on for this PR (turned on${a.by ? ` by ${a.by}` : ''} to ${METHODS[a.method] ?? 'merge'}). Approving may merge it straight away, once its required checks pass.`;
 	const approvingAutoMerge = $derived(!isOwnPr && draft?.event === 'APPROVE' ? (post.people?.autoMerge ?? null) : null);
 
 	// What's changed in Wrap up since the review was prepared, in words.
@@ -226,7 +235,7 @@
 						{#if !session.record.completedAt}
 							<button
 								class="btn big"
-								title={local ? 'Finish this review without saving it to a file' : 'Finish this review without posting a review to GitHub'}
+								title={local ? 'Finish this review without saving it to a file' : `Finish this review without posting a review to ${session.host}`}
 								onclick={() => post.setComplete(true)}>{local ? 'Done without saving' : 'Done without posting'}</button
 							>
 						{/if}
@@ -246,7 +255,7 @@
 						Posted {shortDate(draft.posted.at, { time: true })}.
 					{/if}
 				</span>
-				{#if !local}<a href={draft.posted.url} target="_blank" rel="noreferrer">View on GitHub</a>{/if}
+				{#if !local}<a href={draft.posted.url} target="_blank" rel="noreferrer">View on {session.host}</a>{/if}
 				<!-- Posting is the end of a round. One left pending is done once
 				     it's submitted on GitHub, which only you can say. -->
 				{#if !session.record.completedAt}
@@ -368,11 +377,11 @@
 						{#if !session.record.completedAt}
 							<button
 								class="link"
-								title={local ? 'Finish this review without saving it to a file' : 'Finish this review without posting a review to GitHub'}
+								title={local ? 'Finish this review without saving it to a file' : `Finish this review without posting a review to ${session.host}`}
 								onclick={() => post.setComplete(true)}>{local ? 'Done without saving' : 'Done without posting'}</button
 							>
 						{/if}
-						{#if !local}
+						{#if !local && !azure}
 							<button class="btn big" title="Only you see it until you submit it on GitHub" onclick={() => review(true)}>Leave pending</button>
 						{/if}
 						<button class="btn primary big" onclick={() => review()}>{local ? 'Save to file' : 'Post review'}</button>
@@ -393,17 +402,17 @@
 				Of {localName(session.ref.repo)}, {session.title}: {outcome}, with {tally(confirming.payload.comments.length, keptInBody, hasSummary)}. It’s saved as a
 				Markdown file in Docent’s data folder.
 			{:else if confirmingPending}
-				To {session.ref.owner}/{session.ref.repo}#{session.ref.number}{#if post.people?.viewer}{' '}as {post.people.viewer}{/if}: a pending review, with {tally(
+				To {prName(session.ref)}{#if post.people?.viewer}{' '}as {post.people.viewer}{/if}: a pending review, with {tally(
 					confirming.payload.comments.length,
 					keptInBody,
 					hasSummary
 				)}. Only you see it until you submit it on GitHub, where you choose Comment, Approve or Request changes.
 			{:else}
-				To {session.ref.owner}/{session.ref.repo}#{session.ref.number}{#if post.people?.viewer}{' '}as {post.people.viewer}{/if}: {outcome}, with {tally(
+				To {prName(session.ref)}{#if post.people?.viewer}{' '}as {post.people.viewer}{/if}: {outcome}, with {tally(
 					confirming.payload.comments.length,
 					keptInBody,
 					hasSummary
-				)}. It’s visible to everyone on the PR.
+				)}. It’s visible to everyone on the PR.{#if azure && confirming.payload.event}{' '}{VOTES[confirming.payload.event]}{/if}
 			{/if}
 		</p>
 		{#if confirming.payload.event === 'APPROVE' && confirming.autoMerge}
@@ -417,7 +426,7 @@
 			<button class="btn" disabled={posting} onclick={() => (confirming = null)}>Back</button>
 			<button class="btn primary big" disabled={posting} onclick={send}>
 				{#if posting}<Spinner size={13} />{/if}
-				{local ? 'Save to file' : confirmingPending ? 'Leave pending on GitHub' : 'Post to GitHub'}
+				{local ? 'Save to file' : confirmingPending ? 'Leave pending on GitHub' : `Post to ${session.host}`}
 			</button>
 		</div>
 	</Dialog>

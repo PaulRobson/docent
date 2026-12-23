@@ -95,7 +95,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<Dialog label="GitHub thread" width={860} {onclose}>
+<Dialog label="{threads.host} thread" width={860} {onclose}>
 	{#if thread}
 		<header>
 			{#if check?.verdict}
@@ -175,10 +175,10 @@
 
 		{#if thread.node}
 			<div class="act">
-				<textarea rows="2" placeholder="Reply on GitHub…" bind:value={reply} disabled={busy}></textarea>
+				<textarea rows="2" placeholder="Reply on {threads.host}…" bind:value={reply} disabled={busy}></textarea>
 				{#if error}<p class="bad">{error}</p>{/if}
 				<div class="buttons">
-					<span class="faint small">{reply && reply === check?.reply ? 'Drafted from the check. ' : ''}Sent to GitHub straight away.</span>
+					<span class="faint small">{reply && reply === check?.reply ? 'Drafted from the check. ' : ''}Sent to {threads.host} straight away.</span>
 					<span class="grow"></span>
 					{#if busy}<Spinner size={13} />{/if}
 					<button class="btn" disabled={busy} onclick={() => act({ resolved: !thread.resolved })}>{thread.resolved ? 'Reopen' : 'Resolve'}</button>
@@ -190,7 +190,7 @@
 			</div>
 		{/if}
 	{:else}
-		<p class="faint">This thread is no longer on GitHub.</p>
+		<p class="faint">This thread is no longer on {threads.host}.</p>
 	{/if}
 </Dialog>
 

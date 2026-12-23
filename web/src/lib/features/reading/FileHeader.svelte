@@ -117,7 +117,7 @@
 				/>
 			{/each}
 			{#each githubThreads as t (t.id)}
-				{@const what = t.outdated ? 'outdated GitHub thread' : 'GitHub thread on the whole file'}
+				{@const what = t.outdated ? `outdated ${session.host} thread` : `${session.host} thread on the whole file`}
 				{@const yours = session.record.notes.find((n) => n.github === t.id)}
 				<Pin
 					kind="github"
@@ -178,7 +178,7 @@
 	{/each}
 	{#each githubThreads as t (t.id)}
 		{#if session.openMark === t.id}
-			<Floating anchor={openAnchor} label="GitHub thread">
+			<Floating anchor={openAnchor} label="{session.host} thread">
 				<GitHubThreadPanel thread={t} onclose={() => (session.openMark = null)} />
 			</Floating>
 		{/if}

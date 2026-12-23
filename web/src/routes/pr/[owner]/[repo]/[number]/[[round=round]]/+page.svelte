@@ -1,8 +1,7 @@
 <script lang="ts">
 	import FindingCard from '$lib/features/panel/FindingCard.svelte';
 	import InlineText from '$lib/ui/InlineText.svelte';
-	import { githubUrl } from '$lib/ui/github';
-	import { localName } from '$lib/local/ref';
+	import { prLink, prName } from '$lib/ui/pr';
 	import PanelCard from '$lib/features/panel/PanelCard.svelte';
 	import BeginReview from '$lib/features/preparing/BeginReview.svelte';
 	import PreparingView from '$lib/features/preparing/PreparingView.svelte';
@@ -32,7 +31,7 @@
 		threads.load();
 		return () => threads.close();
 	});
-	const githubLink = $derived(session.meta?.htmlUrl ?? githubUrl(`${session.ref.owner}/${session.ref.repo}/pull/${session.ref.number}`));
+	const hostLink = $derived(session.meta?.htmlUrl ?? prLink(session.ref));
 </script>
 
 {#if session.preparing}
@@ -46,11 +45,11 @@
 				<h1><InlineText text={session.title} /></h1>
 				<p class="byline faint">
 					{#if session.local}
-						{localName(session.ref.repo)} · <ReviewModel />
+						{prName(session.ref)} · <ReviewModel />
 					{:else}
-						{session.ref.owner}/{session.ref.repo}#{session.ref.number}{#if session.meta?.author}{' '}by {session.meta.author}{/if}
+						{prName(session.ref)}{#if session.meta?.author}{' '}by {session.meta.author}{/if}
 						· <ReviewModel /> ·
-						<a href={githubLink} target="_blank" rel="noreferrer">View on GitHub ↗</a>
+						<a href={hostLink} target="_blank" rel="noreferrer">View on {session.host} ↗</a>
 					{/if}
 				</p>
 			</div>

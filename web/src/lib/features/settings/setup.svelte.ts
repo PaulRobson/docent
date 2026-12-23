@@ -5,6 +5,7 @@ import { readOk } from '$lib/api/client';
 // doesn't run the checks again. Undefined until the first answer comes.
 export interface SetupCheck {
 	gh: { installed: boolean; login?: string; name?: string; avatar?: string };
+	az: { installed: boolean; user?: string };
 	claude: { installed: boolean; version?: string };
 	codex: { installed: boolean; version?: string };
 	// Added here, or at another address that needs replacing.

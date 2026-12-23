@@ -1,5 +1,7 @@
 import { gh } from './gh.server.js';
 import { isLocal } from '../local/ref.js';
+import { azureComments, changeAzureThread } from '../azure/pr.server.js';
+import { isAzure } from '../azure/ref.js';
 
 // What people have said on the PR on GitHub, for showing beside the code:
 // inline threads with where they sit, and what was said on the PR as a
@@ -104,6 +106,10 @@ export async function changeThreads(
 	return Promise.all(
 		changes.map(async ({ node, resolved, reply }) => {
 			try {
+				if (isAzure(ref.owner)) {
+					await changeAzureThread(ref, node, { resolved, reply: reply?.body });
+					return { node };
+				}
 				if (reply) {
 					await gh([
 						'api',
@@ -131,6 +137,7 @@ export async function changeThreads(
 
 export async function fetchGitHubComments(owner: string, repo: string, number: string): Promise<GitHubComments> {
 	if (isLocal(owner)) return { threads: [], general: [], reviews: [] };
+	if (isAzure(owner)) return azureComments({ owner, repo, number });
 	const [inline, reviews, issueComments, states] = await Promise.all([
 		list<RawInline[]>(`repos/${owner}/${repo}/pulls/${number}/comments?per_page=100`),
 		list<{ id: number; user: { login?: string } | null; body: string | null; state: string; submitted_at: string | null }[]>(

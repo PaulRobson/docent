@@ -6,6 +6,9 @@ import { promisify } from 'node:util';
 import { persistent } from '../storage/persistent.server.js';
 import type { PrFile } from './github.server.js';
 import { filesInDiff } from './diffFiles.js';
+import { azureToken } from '../azure/client.server.js';
+import { azureRepoUrl, isAzure } from '../azure/ref.js';
+import { pull } from './gh.server.js';
 import { DEFAULT_HOST, githubHost } from './host.server.js';
 import { gitFailure } from './gitError.js';
 import { isLocal } from '../local/ref.js';
@@ -27,32 +30,36 @@ const root = dataDir('repos');
 const MAX_LIST = 2000;
 const MAX_FILE_BYTES = 400_000;
 const MAX_SEARCH_FILES = 4000;
+const MAX_WHOLE_REPO_FILES = 20_000;
 const MAX_SEARCH_LINES = 200;
 
 const GIT_TIMEOUT = 120_000;
 
 const github = persistent('repo-cache.github', () => ({ token: null as Promise<string> | null }));
 
-// GitHub's token, passed in the environment so it's never on a command line
+// The host's token, passed in the environment so it's never on a command line
 // or written into the clone's config.
-async function env(): Promise<NodeJS.ProcessEnv> {
+async function env(owner: string): Promise<NodeJS.ProcessEnv> {
+	if (isAzure(owner)) return withHeader('https://dev.azure.com/', `Bearer ${await azureToken()}`);
 	github.token ??= execFileAsync('gh', ['auth', 'token']).then(({ stdout }) => stdout.trim());
 	// A failed lookup isn't held: signing in again needs no restart.
 	github.token.catch(() => (github.token = null));
 	const auth = Buffer.from(`x-access-token:${await github.token}`).toString('base64');
-	return {
-		...process.env,
-		GIT_TERMINAL_PROMPT: '0',
-		GIT_CONFIG_COUNT: '1',
-		GIT_CONFIG_KEY_0: `http.https://${githubHost()}/.extraheader`,
-		GIT_CONFIG_VALUE_0: `Authorization: Basic ${auth}`
-	};
+	return withHeader(`https://${githubHost()}/`, `Basic ${auth}`);
 }
 
-async function git(dir: string, args: string[], extraEnv: Record<string, string> = {}): Promise<string> {
+const withHeader = (url: string, authorization: string): NodeJS.ProcessEnv => ({
+	...process.env,
+	GIT_TERMINAL_PROMPT: '0',
+	GIT_CONFIG_COUNT: '1',
+	GIT_CONFIG_KEY_0: `http.${url}.extraheader`,
+	GIT_CONFIG_VALUE_0: `Authorization: ${authorization}`
+});
+
+async function git(owner: string, dir: string, args: string[], extraEnv: Record<string, string> = {}): Promise<string> {
 	const { stdout } = await execFileAsync('git', args, {
 		cwd: dir,
-		env: { ...(await env()), ...extraEnv },
+		env: { ...(await env(owner)), ...extraEnv },
 		maxBuffer: 64 * 1024 * 1024,
 		timeout: GIT_TIMEOUT
 	});
@@ -66,8 +73,10 @@ const queues = persistent('repo-cache.queues', () => new Map<string, Promise<unk
 // A github.com repo's clone sits at repos/<owner>/<repo>.git, as it always
 // has; another host's under a folder of that host's own, so the same
 // owner/repo on two hosts never shares one. Owners can't have dots in their
-// names, so a host's folder can't be taken for an owner's.
+// names, so a host's folder can't be taken for an owner's. An Azure DevOps
+// owner names its host itself.
 function repoDir(owner: string, repo: string): string {
+	if (isAzure(owner)) return join(root, owner, `${repo}.git`);
 	const host = githubHost();
 	return host === DEFAULT_HOST ? join(root, owner, `${repo}.git`) : join(root, host, owner, `${repo}.git`);
 }
@@ -85,7 +94,7 @@ function inRepo<T>(owner: string, repo: string, work: (dir: string, run: Git) =>
 			return work(dir, (args) => localGit(dir, args));
 		});
 	const dir = repoDir(owner, repo);
-	const run = (queues.get(dir) ?? Promise.resolve()).catch(() => {}).then(() => work(dir, (args) => git(dir, args)));
+	const run = (queues.get(dir) ?? Promise.resolve()).catch(() => {}).then(() => work(dir, (args) => git(owner, dir, args)));
 	queues.set(dir, run);
 	return run;
 }
@@ -93,15 +102,16 @@ function inRepo<T>(owner: string, repo: string, work: (dir: string, run: Git) =>
 async function ensureRepo(owner: string, repo: string, dir: string) {
 	if (existsSync(join(dir, 'HEAD'))) return;
 	mkdirSync(dir, { recursive: true });
-	await git(dir, ['init', '--quiet', '--bare']);
-	await git(dir, ['remote', 'add', 'origin', `https://${githubHost()}/${owner}/${repo}.git`]);
-	// Contents left out now come from GitHub when something reads them.
-	await git(dir, ['config', 'remote.origin.promisor', 'true']);
-	await git(dir, ['config', 'remote.origin.partialclonefilter', 'blob:none']);
+	await git(owner, dir, ['init', '--quiet', '--bare']);
+	await git(owner, dir, ['remote', 'add', 'origin', isAzure(owner) ? azureRepoUrl(owner, repo) : `https://${githubHost()}/${owner}/${repo}.git`]);
+	// Contents left out now come from the host when something reads them.
+	await git(owner, dir, ['config', 'remote.origin.promisor', 'true']);
+	await git(owner, dir, ['config', 'remote.origin.partialclonefilter', 'blob:none']);
 }
 
 // A PR's head commit, fetched if it isn't here yet. Fetched again at most
-// once a minute, so a model's reads in a row don't each ask GitHub.
+// once a minute, so a model's reads in a row don't each ask GitHub. Azure
+// DevOps has no ref for a PR's head, so it's fetched by its sha.
 const heads = persistent('repo-cache.heads', () => new Map<string, { sha: string; at: number }>());
 
 export function prHead(owner: string, repo: string, number: string): Promise<string> {
@@ -112,8 +122,9 @@ export function prHead(owner: string, repo: string, number: string): Promise<str
 	return inRepo(owner, repo, async (dir) => {
 		await ensureRepo(owner, repo, dir);
 		const ref = `refs/docent/pull/${number}`;
-		await git(dir, ['fetch', '--quiet', '--depth=1', '--filter=blob:none', '--no-tags', 'origin', `+refs/pull/${number}/head:${ref}`]);
-		const sha = (await git(dir, ['rev-parse', ref])).trim();
+		const head = isAzure(owner) ? (await pull(owner, repo, number)).head : `refs/pull/${number}/head`;
+		await git(owner, dir, ['fetch', '--quiet', '--depth=1', '--filter=blob:none', '--no-tags', 'origin', `+${head}:${ref}`]);
+		const sha = (await git(owner, dir, ['rev-parse', ref])).trim();
 		heads.set(key, { sha, at: Date.now() });
 		return sha;
 	});
@@ -130,10 +141,10 @@ export function changesBetween(owner: string, repo: string, from: string, to: st
 	return inRepo(owner, repo, async (dir) => {
 		if (isLocal(owner)) return (await diffFiles(dir, from, to)).filter((f) => !wanted || wanted.has(f.filename));
 		await ensureRepo(owner, repo, dir);
-		await git(dir, ['fetch', '--quiet', '--depth=1', '--filter=blob:none', '--no-tags', 'origin', from, to]);
+		await git(owner, dir, ['fetch', '--quiet', '--depth=1', '--filter=blob:none', '--no-tags', 'origin', from, to]);
 		// Git's usual context, as GitHub's patches have: a deletion's place is
 		// told by the line after it.
-		const out = await git(dir, ['-c', 'core.quotePath=false', 'diff', '--find-renames', '--no-color', from, to]);
+		const out = await git(owner, dir, ['-c', 'core.quotePath=false', 'diff', '--find-renames', '--no-color', from, to]);
 		return filesInDiff(out).filter((f) => !wanted || wanted.has(f.filename));
 	});
 }
@@ -213,7 +224,7 @@ export function searchCode(owner: string, repo: string, sha: string, pattern: st
 				throw new Error(gitFailure(err, doing, GIT_TIMEOUT));
 			};
 			const blobs = await blobsToSearch(run, sha, d, where, failed);
-			if (!isLocal(owner)) await fetchMissing(repoDir, blobs, where, failed);
+			if (!isLocal(owner)) await fetchMissing(owner, repoDir, blobs, where, failed);
 			let out: string;
 			try {
 				out = await run(['grep', '-n', '-I', '-E', '-e', pattern, sha, '--', ...(d ? [d] : [])]);
@@ -233,20 +244,41 @@ export function searchCode(owner: string, repo: string, sha: string, pattern: st
 	);
 }
 
+// Files at a PR's head with any of the words in them, for a host with no
+// search of its own to ask.
+export async function filesWithWords(owner: string, repo: string, number: string, words: string[]): Promise<string[]> {
+	if (!words.length) return [];
+	const sha = await prHead(owner, repo, number);
+	return inRepo(owner, repo, async (dir, run) => {
+		const failed = (doing: string) => (err: unknown) => {
+			throw new Error(gitFailure(err, doing, GIT_TIMEOUT));
+		};
+		const blobs = await blobsToSearch(run, sha, '', 'the repo', failed, MAX_WHOLE_REPO_FILES);
+		await fetchMissing(owner, dir, blobs, 'the repo', failed);
+		const args = ['-c', 'core.quotePath=false', 'grep', '-l', '-I', '-i', '-F', ...words.flatMap((w) => ['-e', w]), sha, '--'];
+		const out = await run(args).catch((err) => ((err as { code?: number }).code === 1 ? '' : failed('searching the repo')(err)));
+		return out
+			.split('\n')
+			.filter(Boolean)
+			.slice(0, 50)
+			.map((line) => line.slice(sha.length + 1));
+	});
+}
+
 type Failed = (doing: string) => (err: unknown) => never;
 
-async function blobsToSearch(run: Git, sha: string, d: string, where: string, failed: Failed): Promise<string[]> {
+async function blobsToSearch(run: Git, sha: string, d: string, where: string, failed: Failed, limit = MAX_SEARCH_FILES): Promise<string[]> {
 	const tree = await run(['ls-tree', '-r', sha, '--', ...(d ? [d] : [])]).catch(failed(`listing ${where}`));
 	const blobs = [...new Set(tree.split('\n').flatMap((l) => (l.split(/\s+/)[1] === 'blob' ? [l.split(/\s+/)[2]] : [])))];
-	if (blobs.length > MAX_SEARCH_FILES) {
-		throw new Error(`${d || 'The repo'} has ${blobs.length} files; search a narrower directory (at most ${MAX_SEARCH_FILES}).`);
+	if (blobs.length > limit) {
+		throw new Error(`${d || 'The repo'} has ${blobs.length} files; search a narrower directory (at most ${limit}).`);
 	}
 	return blobs;
 }
 
 // The files a search reads, fetched in one go rather than file by file as
 // git would.
-async function fetchMissing(repoDir: string, blobs: string[], where: string, failed: Failed) {
+async function fetchMissing(owner: string, repoDir: string, blobs: string[], where: string, failed: Failed) {
 	const missing = await new Promise<string[]>((resolve, reject) => {
 		const child = execFile(
 			'git',
@@ -260,7 +292,7 @@ async function fetchMissing(repoDir: string, blobs: string[], where: string, fai
 		child.stdin?.end(blobs.join('\n') + '\n');
 	});
 	for (let i = 0; i < missing.length; i += 500) {
-		await git(repoDir, [
+		await git(owner, repoDir, [
 			'-c',
 			'fetch.negotiationAlgorithm=noop',
 			'fetch',

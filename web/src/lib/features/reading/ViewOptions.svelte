@@ -36,8 +36,8 @@
 			</label>
 			{#if !session.local}
 				<div class="choice">
-					<span class="label">GitHub threads in the diff</span>
-					<div class="switch" role="radiogroup" aria-label="GitHub threads in the diff">
+					<span class="label">{session.host} threads in the diff</span>
+					<div class="switch" role="radiogroup" aria-label="{session.host} threads in the diff">
 						{#each GITHUB_IN_DIFF as choice (choice)}
 							<button role="radio" aria-checked={session.githubInDiff === choice} onclick={() => session.setGitHubInDiff(choice)}
 								>{GITHUB_LABELS[choice]}</button

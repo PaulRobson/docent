@@ -1,5 +1,6 @@
 import { readOk, sendJson, prUrl } from '$lib/api/client';
 import type { GitHubThread, PrRef, ThreadCheck } from '$lib/types';
+import { hostName } from '$lib/ui/pr';
 
 // A PR's GitHub threads and what checking them found, loaded from the PR
 // alone: the Overview goes through them, and so can the start page, for a
@@ -35,6 +36,10 @@ export class PrThreads {
 		this.#ref = ref;
 		this.#model = model;
 		this.#onchange = onchange;
+	}
+
+	get host() {
+		return hostName(this.#ref.owner);
 	}
 
 	get #base() {
@@ -75,7 +80,7 @@ export class PrThreads {
 		await this.load();
 		this.#onchange();
 		const refused = results.filter((r) => r.error);
-		if (refused.length) throw new Error(`GitHub didn't change ${refused.length === 1 ? 'a thread' : `${refused.length} threads`}: ${refused[0].error}`);
+		if (refused.length) throw new Error(`${this.host} didn't change ${refused.length === 1 ? 'a thread' : `${refused.length} threads`}: ${refused[0].error}`);
 	}
 
 	#watch() {

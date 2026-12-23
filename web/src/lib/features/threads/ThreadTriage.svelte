@@ -115,7 +115,7 @@
 
 <section class="triage">
 	<div class="head">
-		<h2>GitHub threads</h2>
+		<h2>{source.host} threads</h2>
 		<span class="grow"></span>
 		{#if source.data && open.length}
 			{#if checking.length}
@@ -141,9 +141,9 @@
 	{#if source.error && !source.data}
 		<p class="bad">Couldn’t read the threads: {source.error}</p>
 	{:else if !source.data}
-		<p class="faint">Reading what’s been said on GitHub…</p>
+		<p class="faint">Reading what’s been said on {source.host}…</p>
 	{:else if !sorted.length}
-		<p class="faint">No threads on GitHub yet.</p>
+		<p class="faint">No threads on {source.host} yet.</p>
 	{:else}
 		{#if error}<p class="bad">{error}</p>{/if}
 
@@ -194,7 +194,7 @@
 				</ul>
 			{/if}
 		{/if}
-		{#if open.length}<p class="faint small">Resolve, reopen and reply act on GitHub straight away.</p>{/if}
+		{#if open.length}<p class="faint small">Resolve, reopen and reply act on {source.host} straight away.</p>{/if}
 	{/if}
 </section>
 

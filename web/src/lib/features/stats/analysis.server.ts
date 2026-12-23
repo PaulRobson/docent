@@ -6,7 +6,8 @@ import { inLane } from '../../models/lanes.server.js';
 import { modelName } from '../../storage/settings.server.js';
 import { fetchGitHubComments } from '../../github/comments.server.js';
 import { fetchPrMeta } from '../../github/github.server.js';
-import { viewerLogin } from '../../github/gh.server.js';
+import { azurePrUrl, isAzure } from '../../azure/ref.js';
+import { viewerOn } from '../../github/gh.server.js';
 import { githubHost } from '../../github/host.server.js';
 import { isLocal } from '../../local/ref.js';
 import { idOf, reviewerOf, stillListed } from './stats.server.js';
@@ -176,13 +177,13 @@ and say how much it matters - blocker, major, minor or nit - judging it as a rev
 
 const urlOf = (key: string, id: string) => {
 	const [owner, repo, number] = key.split('/');
+	if (isAzure(owner)) return `${azurePrUrl({ owner, repo, number })}?discussionId=${id.slice(1).split('-')[0]}`;
 	const base = `https://${githubHost()}/${owner}/${repo}/pull/${number}`;
 	const n = id.slice(1);
 	return id.startsWith('t') ? `${base}#discussion_r${n}` : id.startsWith('r') ? `${base}#pullrequestreview-${n}` : `${base}#issuecomment-${n}`;
 };
 
 async function judgeComments(signal: AbortSignal) {
-	const me = await viewerLogin().catch(() => '');
 	const done = new Set((db.prepare('SELECT pr, comment FROM gap_comments').all() as { pr: string; comment: string }[]).map((r) => `${r.pr}|${r.comment}`));
 	const prs = listRecords()
 		.filter(({ key }) => !isLocal(key.split('/')[0]))
@@ -200,6 +201,7 @@ async function judgeComments(signal: AbortSignal) {
 		const [owner, repo, number] = key.split('/');
 		const [comments, meta] = await Promise.all([fetchGitHubComments(owner, repo, number), fetchPrMeta(owner, repo, number)]).catch(() => [null, null] as const);
 		if (!comments || !meta) continue;
+		const me = await viewerOn(owner, repo).catch(() => '');
 		const others = (author: string) => author !== me && author !== meta.author;
 		// Each thread by what started it, and what was said on the PR as a whole.
 		const points = [
