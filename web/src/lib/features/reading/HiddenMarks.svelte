@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { isUnread } from '$lib/types';
+	import { useSession } from '$lib/session/session.svelte';
 	import MarkIcon from './MarkIcon.svelte';
 	import type { Mark } from './marks';
 	import { foldedFinding } from './quietFolds';
@@ -9,6 +10,7 @@
 	// Something new to read in one wears the dot its pin would. Its findings
 	// show as one, where the first of them sits.
 	let { marks }: { marks: Mark[] } = $props();
+	const session = useSession();
 	const finding = $derived(foldedFinding(marks));
 	const first = $derived(marks.find((m) => m.kind === 'finding'));
 	const shown = $derived(marks.filter((m) => m.kind !== 'finding' || m === first));
@@ -31,7 +33,9 @@
 				class="mark {m.kind}"
 				class:skipped={m.kind === 'finding' && finding?.state === 'skipped'}
 				class:filtered={m.kind === 'finding' && finding?.state === 'filtered'}
-				title={m.kind === 'finding' ? findingTitle : `${m.kind === 'github' ? 'A GitHub thread' : 'A thread'} is inside`}
+				title={m.kind === 'finding'
+					? findingTitle
+					: `${m.kind === 'github' ? `${session.host === 'GitHub' ? 'A' : 'An'} ${session.host} thread` : 'A thread'} is inside`}
 			>
 				<MarkIcon kind={m.kind} small />
 				{#if unread(m)}<span class="unread" aria-label="New to read"></span>{/if}

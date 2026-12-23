@@ -5,7 +5,9 @@ import { lineSpan } from '../../types.js';
 import { dataDir } from '../../storage/dataDir.server.js';
 import { isLocal } from '../../local/ref.js';
 import { localReview, type LocalReview } from '../../local/localRepos.server.js';
-import { gh, viewerLogin } from '../../github/gh.server.js';
+import { azurePostedSince, postAzureReview } from '../../azure/pr.server.js';
+import { isAzure } from '../../azure/ref.js';
+import { gh, viewerOn } from '../../github/gh.server.js';
 import { githubHost } from '../../github/host.server.js';
 import { conversationText, fetchPrFiles, type PrFile } from '../../github/github.server.js';
 import { roundConversation } from '../../github/conversation.server.js';
@@ -270,7 +272,7 @@ function settle(candidates: Candidate[], raw: Record<string, unknown>): Prepared
 	return { comments, dropped, body, inBody, also, ...(event ? { event } : {}), ...(eventReason ? { eventReason } : {}) };
 }
 
-export const fetchViewer = viewerLogin;
+export const fetchViewer = viewerOn;
 
 // The reviewer's latest review on the PR submitted since a time, if any. A
 // post that fails without a clear answer (the connection dropped, say) may
@@ -278,7 +280,11 @@ export const fetchViewer = viewerLogin;
 // the newest file saved for it since then.
 export async function findReviewSince(owner: string, repo: string, number: string, since: number): Promise<string | null> {
 	if (isLocal(owner)) return savedSince(repo, number, since);
-	const [viewer, stdout] = await Promise.all([fetchViewer(), gh(['api', '--paginate', `repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`])]);
+	if (isAzure(owner)) return azurePostedSince({ owner, repo, number }, since);
+	const [viewer, stdout] = await Promise.all([
+		fetchViewer(owner, repo),
+		gh(['api', '--paginate', `repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`])
+	]);
 	const reviews = JSON.parse(stdout) as { user: { login?: string } | null; submitted_at: string | null; html_url: string }[];
 	const mine = reviews
 		.filter((r) => r.user?.login === viewer && r.submitted_at && Date.parse(r.submitted_at) >= since)
@@ -287,10 +293,14 @@ export async function findReviewSince(owner: string, repo: string, number: strin
 }
 
 // The reviewer's pending review on the PR, if they have one. GitHub allows
-// only one at a time, so another can't be left until it's submitted.
+// only one at a time, so another can't be left until it's submitted. Azure
+// DevOps has none.
 export async function findPendingReview(owner: string, repo: string, number: string): Promise<string | null> {
-	if (isLocal(owner)) return null;
-	const [viewer, stdout] = await Promise.all([fetchViewer(), gh(['api', '--paginate', `repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`])]);
+	if (isLocal(owner) || isAzure(owner)) return null;
+	const [viewer, stdout] = await Promise.all([
+		fetchViewer(owner, repo),
+		gh(['api', '--paginate', `repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`])
+	]);
 	const reviews = JSON.parse(stdout) as { user: { login?: string } | null; state: string; html_url: string }[];
 	return reviews.find((r) => r.user?.login === viewer && r.state === 'PENDING')?.html_url ?? null;
 }
@@ -387,6 +397,7 @@ function ghWithInput(args: string[], input: unknown): Promise<string> {
 }
 
 export async function postReviewPayload(owner: string, repo: string, number: string, payload: ReviewPayload): Promise<{ url: string }> {
+	if (isAzure(owner)) return postAzureReview({ owner, repo, number }, payload);
 	const created = JSON.parse(await ghWithInput(['--method', 'POST', `repos/${owner}/${repo}/pulls/${number}/reviews`], payload)) as {
 		html_url?: string;
 	};

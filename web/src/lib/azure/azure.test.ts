@@ -1,0 +1,213 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fetchPrStatuses, withoutReviews } from '../github/github.server';
+import { azureComments, azureConversation, azurePostedSince, postAzureReview, threadToPost } from './pr.server';
+import { azureName, azurePrUrl, isAzure, parseAzureUrl } from './ref';
+
+// A database of its own, as another test file's process may be writing the
+// shared one.
+vi.hoisted(() => {
+	process.env.DOCENT_DATA_DIR = `${process.env.DOCENT_DATA_DIR}-azure`;
+});
+
+vi.mock('./client.server', async (importOriginal) => ({ ...(await importOriginal<typeof import('./client.server')>()), azureToken: async () => 'token' }));
+
+const ref = { owner: '_azure.acme.Shop', repo: 'Web', number: '7' };
+
+describe('an Azure DevOps link', () => {
+	it('is read on either host, with or without its project', () => {
+		expect(parseAzureUrl('https://dev.azure.com/acme/Shop/_git/Web/pullrequest/7')).toEqual(ref);
+		expect(parseAzureUrl(' dev.azure.com/acme/Shop/_git/Web/pullrequest/7?_a=files ')).toEqual(ref);
+		expect(parseAzureUrl('https://acme.visualstudio.com/DefaultCollection/Shop/_git/Web/pullrequest/7')).toEqual(ref);
+		expect(parseAzureUrl('https://dev.azure.com/acme/_git/Shop/pullrequest/7')).toEqual({ ...ref, repo: 'Shop' });
+	});
+
+	it('keeps names a ref could not hold', () => {
+		const url = 'https://dev.azure.com/acme/My%20Caf%C3%A9_1/_git/web.app_v2/pullrequest/7';
+		const odd = parseAzureUrl(url)!;
+		expect(odd.owner).toMatch(/^[\w.-]+$/);
+		expect(odd.repo).toMatch(/^[\w.-]+$/);
+		expect(isAzure(odd.owner)).toBe(true);
+		expect(azureName(odd.owner, odd.repo)).toBe('acme/My Café_1/web.app_v2');
+		expect(azurePrUrl(odd)).toBe(url);
+	});
+
+	it('is refused elsewhere, or when it names no PR', () => {
+		for (const url of [
+			'https://dev.azure.com.evil.com/acme/Shop/_git/Web/pullrequest/7',
+			'https://dev.azure.com/acme/Shop/_git/Web',
+			'https://dev.azure.com/acme/Shop/_git/Web/pullrequest/7x',
+			'https://github.com/acme/web/pull/7',
+			'acme/web#7',
+			'_azure.acme.Shop/Web#7'
+		])
+			expect(parseAzureUrl(url)).toBeNull();
+	});
+});
+
+const ann = { id: 'a-1', displayName: 'Ann' };
+const bob = { id: 'b-2', displayName: 'Bob' };
+const at = (line: number) => ({ line, offset: 1 });
+const said = (id: number, author: object, content: string, day: number) => ({
+	id,
+	author,
+	content,
+	commentType: 'text',
+	publishedDate: `2026-01-0${day}T00:00:00Z`
+});
+const thread = (id: number, comments: object[], more: object = {}) => ({
+	id,
+	status: 'active',
+	publishedDate: '2026-01-02T00:00:00Z',
+	lastUpdatedDate: '2026-01-02T00:00:00Z',
+	comments,
+	...more
+});
+const on = (first: number, second: number, more: object = {}) => ({
+	pullRequestThreadContext: { iterationContext: { firstComparingIteration: first, secondComparingIteration: second }, ...more }
+});
+const lines = (from: number, to: number) => ({ threadContext: { filePath: '/src/app.ts', rightFileStart: at(from), rightFileEnd: at(to) } });
+
+let calls: { method: string; path: string; body?: any }[];
+let threads: object[];
+let refuse: (method: string, path: string, nth: number) => boolean;
+
+beforeEach(() => {
+	calls = [];
+	threads = [];
+	refuse = () => false;
+	let id = 100;
+	vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+		const url = new URL(input);
+		const method = init.method ?? 'GET';
+		const path = url.pathname.replace('/acme/Shop/_apis/git/repositories/Web/', '');
+		calls.push({ method, path, ...(init.body ? { body: JSON.parse(init.body as string) } : {}) });
+		const nth = calls.filter((c) => c.method === method && c.path === path).length;
+		if (refuse(method, path, nth)) return Response.json({ message: 'TF400000: Refused.' }, { status: 403 });
+		if (path.startsWith('pullRequests/404')) return Response.json({ message: 'Not found' }, { status: 404 });
+		if (method === 'POST') return Response.json({ id: id++ });
+		if (method === 'DELETE') return new Response('');
+		if (method === 'PUT') return Response.json({});
+		if (path.endsWith('connectionData')) return Response.json({ authenticatedUser: { id: 'b-2', providerDisplayName: 'Bob' } });
+		if (path.endsWith('/threads')) return Response.json({ value: threads });
+		if (path.endsWith('/commits')) return Response.json({ value: [] });
+		if (path.endsWith('/changes')) return Response.json({ changeEntries: [{ changeTrackingId: 5, item: { path: '/src/app.ts' } }] });
+		if (path.endsWith('/iterations'))
+			return Response.json({
+				value: [1, 2].map((n) => ({
+					id: n,
+					createdDate: `2026-01-0${n}T00:00:00Z`,
+					sourceRefCommit: { commitId: `head${n}` },
+					targetRefCommit: { commitId: 'base' }
+				}))
+			});
+		return Response.json({
+			title: 'A PR',
+			status: 'active',
+			creationDate: '2026-01-01T00:00:00Z',
+			createdBy: ann,
+			reviewers: [
+				{ ...bob, vote: -5 },
+				{ id: 'team', displayName: 'Team', vote: 10, isContainer: true }
+			]
+		});
+	});
+});
+
+describe('what people said', () => {
+	beforeEach(() => {
+		threads = [
+			thread(1, [said(1, bob, 'On the latest', 2), said(2, ann, 'Done', 3)], { ...lines(3, 5), ...on(2, 2), status: 'fixed' }),
+			thread(2, [said(1, ann, 'Followed', 1)], {
+				...lines(9, 9),
+				...on(1, 1, { trackingCriteria: { origRightFileStart: at(4), origRightFileEnd: at(4) } })
+			}),
+			thread(3, [said(1, ann, 'Changed since', 1)], { ...lines(6, 7), ...on(1, 1) }),
+			thread(4, [said(1, ann, 'Whole file', 1)], { threadContext: { filePath: '/src/app.ts' }, ...on(1, 1) }),
+			thread(5, [said(1, bob, 'Overall', 2)]),
+			thread(6, [{ ...said(1, bob, 'Bob voted -5', 4), commentType: 'system' }], {
+				publishedDate: '2026-01-04T00:00:00Z',
+				properties: { CodeReviewThreadType: { $value: 'VoteUpdate' } }
+			}),
+			thread(7, [{ ...said(1, ann, 'Gone', 1), isDeleted: true }], lines(1, 1))
+		];
+	});
+
+	it('places threads on the latest lines, and marks the ones whose lines changed', async () => {
+		const { threads: found, general } = await azureComments(ref);
+		const byId = Object.fromEntries(found.map((t) => [t.id, t]));
+		expect(Object.keys(byId)).toEqual(['t1', 't2', 't3', 't4']);
+		expect(byId.t1).toMatchObject({ path: 'src/app.ts', start: { side: 'new', line: 3 }, end: { side: 'new', line: 5 }, resolved: true, commit: 'head2' });
+		expect(byId.t1.entries.map((e) => e.author)).toEqual(['Bob', 'Ann']);
+		expect(byId.t2).toMatchObject({ start: { line: 9 }, originalLine: 4, commit: 'head1', outdated: false, resolved: false });
+		expect(byId.t3).toMatchObject({ outdated: true, originalStartLine: 6, originalLine: 7 });
+		expect(byId.t3.start).toBeUndefined();
+		expect(byId.t4).toMatchObject({ outdated: false });
+		expect(general.map((g) => g.body)).toEqual(['Overall']);
+	});
+
+	it("counts a person's votes and threads as their review, which can be left out", async () => {
+		const { reviews } = await azureComments(ref);
+		expect(reviews).toEqual([
+			{ id: 'ra-1', author: 'Ann', state: 'COMMENTED', createdAt: '2026-01-01T00:00:00Z', comments: 4 },
+			{ id: 'rb-2', author: 'Bob', state: 'CHANGES_REQUESTED', createdAt: '2026-01-04T00:00:00Z', comments: 1 }
+		]);
+		const left = withoutReviews(await azureConversation(ref), ['rb-2']);
+		expect(left.reviews).toEqual([]);
+		expect(left.comments).toEqual([]);
+		expect(left.threads.map((t) => t.entries[0].body)).toEqual(['Followed', 'Changed since', 'Whole file']);
+	});
+});
+
+describe('posting a review', () => {
+	const comment = { path: 'src/app.ts', body: 'Fix this', line: 5, side: 'RIGHT' as const, start_line: 3, start_side: 'RIGHT' as const };
+	const payload = { event: 'REQUEST_CHANGES' as const, body: 'Overall', comments: [comment] };
+	const writes = () => calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path}`);
+
+	it('posts a thread per comment, one for the body, then the vote', async () => {
+		const since = Date.now();
+		expect(await postAzureReview(ref, payload)).toEqual({ url: 'https://dev.azure.com/acme/Shop/_git/Web/pullrequest/7' });
+		expect(writes()).toEqual(['POST pullRequests/7/threads', 'POST pullRequests/7/threads', 'PUT pullRequests/7/reviewers/b-2']);
+		const [first, body, vote] = calls.filter((c) => c.body).map((c) => c.body);
+		expect(first).toMatchObject({
+			comments: [{ content: 'Fix this' }],
+			threadContext: { filePath: '/src/app.ts', rightFileStart: { line: 3 }, rightFileEnd: { line: 5 } },
+			pullRequestThreadContext: { changeTrackingId: 5, iterationContext: { firstComparingIteration: 2, secondComparingIteration: 2 } }
+		});
+		expect(body.threadContext).toBeUndefined();
+		expect(vote.vote).toBe(-5);
+		expect(azurePostedSince(ref, since)).toContain('/pullrequest/7');
+	});
+
+	it('leaves the vote alone for a comment', async () => {
+		await postAzureReview(ref, { ...payload, event: 'COMMENT' });
+		expect(writes().some((w) => w.startsWith('PUT'))).toBe(false);
+	});
+
+	it('deletes what it posted when the rest is refused', async () => {
+		const other = { ...ref, number: '8' };
+		refuse = (method) => method === 'PUT';
+		await expect(postAzureReview(other, payload)).rejects.toThrow('TF400000: Refused.');
+		expect(writes().slice(-2)).toEqual(['DELETE pullRequests/8/threads/100/comments/1', 'DELETE pullRequests/8/threads/101/comments/1']);
+		expect(azurePostedSince(other, 0)).toBeNull();
+	});
+
+	it("says so when it can't delete them", async () => {
+		refuse = (method, path, nth) => method === 'DELETE' || (method === 'POST' && nth === 2);
+		await expect(postAzureReview(ref, payload)).rejects.toThrow(/1 of its comments had already been posted/);
+	});
+
+	it('puts a selection across both sides on its last line', () => {
+		expect(threadToPost({ ...comment, start_side: 'LEFT' }, 2, undefined)).toMatchObject({
+			threadContext: { rightFileStart: { line: 5 }, rightFileEnd: { line: 5 } }
+		});
+		expect(threadToPost({ path: 'a', body: 'b', line: 2, side: 'LEFT' }, 2, undefined)).toMatchObject({ threadContext: { leftFileStart: { line: 2 } } });
+	});
+});
+
+describe('where PRs stand', () => {
+	it("leaves out a PR that's gone, and marks the answer partial when one can't be read", async () => {
+		expect(await fetchPrStatuses([{ ...ref, number: '404' }])).toEqual({ statuses: [], partial: false });
+		refuse = () => true;
+		expect(await fetchPrStatuses([ref])).toEqual({ statuses: [], partial: true });
+	});
+});

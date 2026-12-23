@@ -5,7 +5,7 @@
 	import { elapsed, plural } from '$lib/ui/format';
 	import { isGenerating, useSession } from '$lib/session/session.svelte';
 	import type { StepName } from '$lib/types';
-	import { localName } from '$lib/local/ref';
+	import { prName } from '$lib/ui/pr';
 	import Spinner from '../../ui/Spinner.svelte';
 	import StateMark from '../../ui/StateMark.svelte';
 
@@ -52,9 +52,7 @@
 						: 'Preparing your review'}
 		</span>
 		<h1><InlineText text={session.title} /></h1>
-		<span class="faint mono"
-			>{session.local ? localName(session.ref.repo) : `${session.ref.owner}/${session.ref.repo} #${session.ref.number}`} · <ReviewModel /></span
-		>
+		<span class="faint mono">{prName(session.ref)} · <ReviewModel /></span>
 
 		<ol>
 			<li>

@@ -13,7 +13,9 @@
 	import { githubHost, githubUrl } from '$lib/ui/github';
 	import MenuSelect from '$lib/ui/MenuSelect.svelte';
 	import Spinner from '$lib/ui/Spinner.svelte';
+	import { isAzure, parseAzureUrl } from '$lib/azure/ref';
 	import { isLocal, localName } from '$lib/local/ref';
+	import { prName } from '$lib/ui/pr';
 	import type { PrRef } from '$lib/types';
 
 	// Opening a PR by its link or a local branch, and the reviews and PRs
@@ -30,9 +32,9 @@
 
 	function open(e: SubmitEvent) {
 		e.preventDefault();
-		const ref = parsePrUrl(url, githubHost());
+		const ref = parsePrUrl(url, githubHost()) ?? parseAzureUrl(url);
 		if (!ref) {
-			formError = `Enter a GitHub PR link, like ${githubUrl('owner/repo/pull/123')}`;
+			formError = `Enter a PR link, like ${githubUrl('owner/repo/pull/123')} or https://dev.azure.com/org/project/_git/repo/pullrequest/123`;
 			return;
 		}
 		goto(`/pr/${ref.owner}/${ref.repo}/${ref.number}`);
@@ -63,6 +65,7 @@
 				count={group.items.length}
 				byRepo={page.sort === 'repo'}
 				local={page.isLocalGroup(group.label)}
+				azure={group.items.some((pr) => isAzure(pr.owner))}
 				folded={page.collapsed.includes(key)}
 				ontoggle={() => page.toggleGroup(key)}
 			/>
@@ -82,7 +85,7 @@
 		{#if page.checked && !page.ready}<SetupNotice {page} />{/if}
 		<form onsubmit={open} class:waiting={page.checked && !page.ready}>
 			<h1>Review a pull request</h1>
-			<p class="faint">Paste a GitHub PR link. It’ll be broken into slices you can review one at a time.</p>
+			<p class="faint">Paste a GitHub or Azure DevOps PR link. It’ll be broken into slices you can review one at a time.</p>
 			<div class="row">
 				<input
 					type="url"
@@ -226,9 +229,7 @@
 							<li>
 								<span class="text">
 									<span class="title"><InlineText text={titleOf(d, d.title)} /></span>
-									<span class="faint meta"
-										>{isLocal(d.owner) ? localName(d.repo) : `${d.owner}/${d.repo} #${d.number}`} · deleted {timeAgo(d.deletedAt, page.now)}</span
-									>
+									<span class="faint meta">{prName(d)} · deleted {timeAgo(d.deletedAt, page.now)}</span>
 								</span>
 								<button class="btn" onclick={() => page.restore(d)}>Restore</button>
 							</li>

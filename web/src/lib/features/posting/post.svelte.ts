@@ -1,4 +1,5 @@
 import { readOk, sendJson, prUrl } from '../../api/client';
+import { isAzure } from '../../azure/ref';
 import { groupsOf, isShown, reviewerName } from '../panel/findings';
 import type { Hunk } from '../reading/diff/parse';
 import type { PrSession } from '../../session/session.svelte';
@@ -36,6 +37,9 @@ export class ReviewPost {
 	// request changes on your own PR. And whether auto-merge is on, which
 	// approving can set off.
 	people = $state<{ viewer: string; author: string; autoMerge: AutoMerge | null } | null>(null);
+	// Your own PR, where the host limits its review to a comment. Azure DevOps
+	// lets you vote on yours.
+	readonly ownPr = $derived.by(() => !isAzure(this.#session.ref.owner) && !!this.people?.viewer && this.people.viewer === this.people.author);
 	showDropped = $state(false);
 
 	constructor(session: PrSession) {
@@ -142,7 +146,7 @@ export class ReviewPost {
 		};
 		// The suggestion, where GitHub allows it: not approving or requesting
 		// changes on your own PR.
-		const own = !!this.people?.viewer && this.people.viewer === this.people.author;
+		const own = this.ownPr;
 		const suggested = prepared.event ? { event: prepared.event, reason: prepared.eventReason } : undefined;
 		const byId = new Map(candidates.map((c) => [c.item.id, c.item]));
 		const yours = new Set(candidates.filter((c) => c.source === 'yours').map((c) => c.item.id));

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { azureAccount } from '../../azure/client.server.js';
 import { lastKnown } from '../../storage/lastKnown.server.js';
 import { knownMcpUrl } from '../../api/mcpUrl.server.js';
 import { homedir } from 'node:os';
@@ -7,11 +8,12 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 // What Docent needs on this machine, for the Getting started page: the
-// GitHub CLI signed in, and optionally Claude Code or Codex with Docent's MCP
+// GitHub CLI or the Azure CLI signed in, and optionally Claude Code or Codex with Docent's MCP
 // server added, so the reviewer's own agent can send findings.
 
 export interface SetupCheck {
 	gh: { installed: boolean; login?: string; name?: string; avatar?: string };
+	az: { installed: boolean; user?: string };
 	claude: { installed: boolean; version?: string };
 	codex: { installed: boolean; version?: string };
 	// Docent's MCP server added to each, for all the reviewer's projects.
@@ -54,9 +56,10 @@ function parseUser(out: string | null): { login?: string; avatar_url?: string; n
 // The MCP server counts as added only at this address, so an entry left
 // pointing somewhere else isn't taken for a working one.
 export async function checkSetup(mcpUrl: string): Promise<SetupCheck> {
-	const [ghVersion, user, claudeVersion, codexVersion] = await Promise.all([
+	const [ghVersion, user, az, claudeVersion, codexVersion] = await Promise.all([
 		run('gh', ['--version']),
 		run('gh', ['api', 'user', '--jq', '{login, avatar_url, name}']),
+		azureAccount(),
 		run('claude', ['--version']),
 		run('codex', ['--version'])
 	]);
@@ -67,6 +70,7 @@ export async function checkSetup(mcpUrl: string): Promise<SetupCheck> {
 	const { login, avatar_url: avatar, name } = parseUser(user);
 	return {
 		gh: { installed: ghVersion !== null, login: login || undefined, name: name || undefined, avatar: avatar || undefined },
+		az,
 		claude: { installed: claudeVersion !== null, version: claudeVersion?.split(' ')[0] },
 		codex: { installed: codexVersion !== null, version: codexVersion?.split(' ').at(-1) },
 		mcp: { claude: claudeMcp, codex: codexMcp }

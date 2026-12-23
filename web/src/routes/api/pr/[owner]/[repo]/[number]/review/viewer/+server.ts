@@ -12,7 +12,7 @@ export const GET: RequestHandler = async ({ params: { owner, repo, number } }) =
 	if (!validParams(owner, repo, number)) return badRequest('invalid owner, repo, or PR number');
 	if (isLocal(owner)) return json({ viewer: null, author: null, autoMerge: null });
 	try {
-		const [viewer, { author, autoMerge }] = await Promise.all([fetchViewer(), pull(owner, repo, number)]);
+		const [viewer, { author, autoMerge }] = await Promise.all([fetchViewer(owner, repo), pull(owner, repo, number)]);
 		return json({ viewer, author, autoMerge });
 	} catch (err) {
 		return failed(err);

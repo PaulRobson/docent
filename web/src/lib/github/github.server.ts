@@ -1,9 +1,11 @@
-import { changesBetween } from './repoCache.server.js';
+import { changesBetween, filesWithWords } from './repoCache.server.js';
 import { filesInDiff } from './diffFiles.js';
 import { gh, mergeBase, pull } from './gh.server.js';
 import { isLocal } from '../local/ref.js';
 import { localRepo, localReview } from '../local/localRepos.server.js';
-import { checkRef, localCommits, localFileAt, localFiles, localGit, localHead, localMergeBase } from '../local/localGit.server.js';
+import { checkRef, localCommits, localFileAt, localFiles, localGit, localHead } from '../local/localGit.server.js';
+import { azureConversation, azureFileAt, azureStatus } from '../azure/pr.server.js';
+import { isAzure } from '../azure/ref.js';
 import { roundRecord } from '../storage/rounds.server.js';
 
 export type { PrFile, PrMeta } from '../types.js';
@@ -11,6 +13,10 @@ import type { PrFile, PrMeta, ReviewRange } from '../types.js';
 
 export async function fetchPrFiles(owner: string, repo: string, number: string): Promise<PrFile[]> {
 	if (isLocal(owner)) return localFiles(repo, number);
+	if (isAzure(owner)) {
+		const { base, head } = await pull(owner, repo, number);
+		return changesBetween(owner, repo, await mergeBase(owner, repo, number, base, head), head);
+	}
 	const stdout = await gh(['api', '--paginate', `repos/${owner}/${repo}/pulls/${number}/files?per_page=100`]);
 
 	const files = JSON.parse(stdout) as PrFile[];
@@ -63,7 +69,7 @@ export interface ConversationEntry {
 	author: string;
 	body: string;
 	createdAt: string;
-	// The review an inline comment was posted in, as `r<id>`.
+	// The review a comment was posted in, as `r<id>`.
 	review?: string;
 }
 
@@ -88,13 +94,15 @@ export interface PrConversation {
 }
 
 // The conversation without some reviews: each one's body, the threads it
-// started, and its replies in others' threads.
+// started, its replies in others' threads, and, on Azure DevOps, its comments
+// on the PR as a whole.
 export function withoutReviews(conversation: PrConversation, leftOut: string[]): PrConversation {
 	if (!leftOut.length) return conversation;
 	const out = (e: ConversationEntry) => !!e.review && leftOut.includes(e.review);
 	return {
 		...conversation,
 		reviews: conversation.reviews.filter((r) => !leftOut.includes(r.id)),
+		comments: conversation.comments.filter((c) => !out(c)),
 		threads: conversation.threads.filter((t) => !(t.entries[0] && out(t.entries[0]))).map((t) => ({ ...t, entries: t.entries.filter((e) => !out(e)) }))
 	};
 }
@@ -139,6 +147,7 @@ interface RawIssueComment {
 
 export async function fetchPrConversation(owner: string, repo: string, number: string): Promise<PrConversation> {
 	if (isLocal(owner)) return { prAuthor: '', reviews: [], comments: [], threads: [] };
+	if (isAzure(owner)) return azureConversation({ owner, repo, number });
 	const [prAuthorRes, reviewsRes, inlineRes, issueCommentsRes] = await Promise.all([
 		pull(owner, repo, number).then((p) => p.author ?? ''),
 		gh(['api', '--paginate', `repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`]),
@@ -194,14 +203,15 @@ export async function fetchPrBaseSha(owner: string, repo: string, number: string
 }
 
 // The commit the PR's old content is read at: GitHub's base, or for a local
-// branch where its head left the base, as its diff starts there. An earlier
-// round of a local branch reads where the head it was reviewed at left it,
-// and a round of some commits where its last commit left it.
+// branch or an Azure DevOps PR where its head left the base, as its diff
+// starts there. An earlier round of one of those reads where the head it was
+// reviewed at left it, and a round of some commits where its last commit
+// left it.
 export async function fetchPrOldSha(owner: string, repo: string, number: string, round?: number): Promise<string> {
 	const { base, head } = await pull(owner, repo, number);
-	if (!isLocal(owner)) return base;
+	if (!isLocal(owner) && !isAzure(owner)) return base;
 	const { range, preparedHead } = roundRecord(owner, repo, number, round) as { range?: ReviewRange; preparedHead?: string };
-	return localMergeBase(repo, number, base, range?.to ?? (round === undefined ? head : (preparedHead ?? head)));
+	return mergeBase(owner, repo, number, base, range?.to ?? (round === undefined ? head : (preparedHead ?? head)));
 }
 
 export async function fetchPrHeadSha(owner: string, repo: string, number: string): Promise<string> {
@@ -210,6 +220,7 @@ export async function fetchPrHeadSha(owner: string, repo: string, number: string
 
 export async function fetchFileContentAtRef(owner: string, repo: string, ref: string, path: string): Promise<string | null> {
 	if (isLocal(owner)) return localFileAt(localRepo(repo), ref, path);
+	if (isAzure(owner)) return azureFileAt(owner, repo, ref, path);
 	const encodedPath = path
 		.split('/')
 		.map((segment) => encodeURIComponent(segment))
@@ -322,6 +333,8 @@ export interface PrStatus {
 	// Any activity on it: commits, comments, reviews.
 	updatedAt: string;
 	author?: string;
+	// Whether the reviewer wrote it, where their GitHub login doesn't tell.
+	mine?: boolean;
 	state: 'OPEN' | 'CLOSED' | 'MERGED';
 	// Its review threads not yet resolved, of the first hundred.
 	unresolved: number;
@@ -333,22 +346,31 @@ type Ref = { owner: string; repo: string; number: string };
 
 // Where several PRs stand now: for the start page, to order by when each
 // was raised and tell which have had new commits. One that can't be read
-// is left out. GitHub's failing leaves out only GitHub's, and marks the
+// is left out. A host's failing leaves out only its own, and marks the
 // answer partial: they're unknown, not gone.
 export async function fetchPrStatuses(prs: Ref[]): Promise<{ statuses: PrStatus[]; partial: boolean }> {
 	const local = prs.filter((pr) => isLocal(pr.owner));
-	const remote = prs.filter((pr) => !isLocal(pr.owner));
+	const azure = prs.filter((pr) => isAzure(pr.owner));
+	const remote = prs.filter((pr) => !isLocal(pr.owner) && !isAzure(pr.owner));
 	let partial = false;
-	const [locals, remotes] = await Promise.all([
+	const [locals, azures, remotes] = await Promise.all([
 		Promise.all(local.map((pr) => localStatus(pr).catch(() => null))),
+		Promise.all(
+			azure.map((pr) =>
+				azureStatus(pr).catch(() => {
+					partial = true;
+					return null;
+				})
+			)
+		),
 		githubStatuses(remote).catch((err) => {
-			if (!local.length) throw err;
+			if (remote.length === prs.length) throw err;
 			partial = true;
 			return [];
 		})
 	]);
 	const key = (pr: Ref) => `${pr.owner}/${pr.repo}/${pr.number}`;
-	const found = new Map([...locals, ...remotes].flatMap((s) => (s ? [[key(s), s] as const] : [])));
+	const found = new Map([...locals, ...azures, ...remotes].flatMap((s) => (s ? [[key(s), s] as const] : [])));
 	return { statuses: prs.flatMap((pr) => found.get(key(pr)) ?? []), partial };
 }
 
@@ -418,8 +440,8 @@ async function githubStatuses(prs: Ref[]): Promise<PrStatus[]> {
 
 // Files matching a search across a whole repository, from GitHub's code
 // search - which covers the default branch only, so it's for finding where
-// to look, not what the PR's head says. A local branch's is searched at its
-// head, for any of the query's words.
+// to look, not what the PR's head says. A local branch or an Azure DevOps
+// PR is searched at its head, for any of the query's words.
 export async function searchRepoCode(owner: string, repo: string, query: string, number?: string): Promise<string[]> {
 	if (isLocal(owner)) {
 		if (number === undefined) throw new Error('Searching a local branch needs its review.');
@@ -436,6 +458,10 @@ export async function searchRepoCode(owner: string, repo: string, query: string,
 			.filter(Boolean)
 			.slice(0, 50)
 			.map((line) => line.slice(head.length + 1));
+	}
+	if (isAzure(owner)) {
+		if (number === undefined) throw new Error('Searching an Azure DevOps repo needs a PR.');
+		return filesWithWords(owner, repo, number, query.split(/\s+/).filter(Boolean));
 	}
 	const stdout = await gh(['api', '-X', 'GET', 'search/code', '-f', `q=${query} repo:${owner}/${repo}`, '-f', 'per_page=50', '--jq', '.items[].path']);
 	return stdout.split('\n').filter(Boolean);

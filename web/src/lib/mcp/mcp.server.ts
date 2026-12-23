@@ -9,6 +9,7 @@ import { githubHost } from '../github/host.server.js';
 import { numberedFileDiff } from '../github/prDiff.server.js';
 import { fetchReviewFiles, rangeNote } from '../github/range.server.js';
 import { isLocal } from '../local/ref.js';
+import { isAzure, parseAzureUrl } from '../azure/ref.js';
 
 // Docent over MCP, so a reviewer can run their own agent - any model, any
 // harness - against a PR and have its findings pinned on the code with the
@@ -16,18 +17,21 @@ import { isLocal } from '../local/ref.js';
 // in features/panel/agentReviews.server.ts.
 
 // "@round1" after the number names an earlier round of Docent's review. A
-// link is accepted on Docent's own GitHub host, read on each call rather than
-// once, as the start page's links are.
+// link is accepted on Azure DevOps or Docent's own GitHub host, read on each
+// call rather than once, as the start page's links are.
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const prRefRe = () => new RegExp(`^(?:https?://${escape(githubHost())}/)?([\\w.-]+)/([\\w.-]+)(?:/pull/|#|/)(\\d+)(?:@round(\\d+))?/?$`, 'i');
 
 function parsePr(pr: string): { owner: string; repo: string; number: string; round?: number } {
+	const [, link, linkRound] = pr.trim().match(/^(.*?)(?:@round(\d+))?$/) ?? [];
+	const azure = parseAzureUrl(link ?? '');
+	if (azure) return { ...azure, ...(linkRound ? { round: Number(linkRound) - 1 } : {}) };
 	const match = pr.trim().match(prRefRe());
-	if (!match) throw new Error(`Couldn't read "${pr}" as a PR. Use owner/repo#123 or its link on ${githubHost()}.`);
+	if (!match) throw new Error(`Couldn't read "${pr}" as a PR. Use owner/repo#123 or its link on ${githubHost()} or Azure DevOps.`);
 	return { owner: match[1], repo: match[2], number: match[3], ...(match[4] ? { round: Number(match[4]) - 1 } : {}) };
 }
 
-const prArg = z.string().describe('The pull request, as owner/repo#123 or its GitHub URL - with any @round suffix you were given.');
+const prArg = z.string().describe('The pull request, as owner/repo#123 or its GitHub or Azure DevOps URL - with any @round suffix you were given.');
 
 const reviewerArg = z
 	.string()
@@ -192,7 +196,7 @@ export function buildServer(): McpServer {
 		'search_code',
 		{
 			description:
-				"Lines matching a regular expression in a directory at the PR's head, with their paths and line numbers. Without a directory it searches the whole repository instead, through GitHub's index (the default branch rather than the PR), or for a local branch at its head: plain words rather than a pattern, and files rather than lines - for finding where to look, then read_file.",
+				"Lines matching a regular expression in a directory at the PR's head, with their paths and line numbers. Without a directory it searches the whole repository instead, through GitHub's index (the default branch rather than the PR), or for a local branch or an Azure DevOps PR at its head: plain words rather than a pattern, and files rather than lines - for finding where to look, then read_file.",
 			inputSchema: {
 				pr: prArg,
 				pattern: z.string().describe('An extended regular expression, or plain words without a directory.'),
@@ -209,10 +213,14 @@ export function buildServer(): McpServer {
 				const changed = (await fetchReviewFiles(owner, repo, number))
 					.map((f) => f.filename)
 					.filter((name) => words.some((w) => name.toLowerCase().includes(w)));
-				const files = await searchRepoCode(owner, repo, pattern, number).catch(() => []);
+				const files = await searchRepoCode(owner, repo, pattern, number).catch((err) => {
+					if (isAzure(owner)) throw err;
+					return [];
+				});
 				const found = [
 					changed.length && `Files this PR changes whose names match:\n${changed.join('\n')}`,
-					files.length && `Files mentioning it ${isLocal(owner) ? "at the branch's head" : 'on the default branch'}:\n${files.join('\n')}`
+					files.length &&
+						`Files mentioning it ${isLocal(owner) ? "at the branch's head" : isAzure(owner) ? "at the PR's head" : 'on the default branch'}:\n${files.join('\n')}`
 				].filter(Boolean);
 				return text(found.length ? found.join('\n\n') : 'No files found.');
 			} catch (err) {
@@ -337,7 +345,7 @@ If submit_review rejects some lines, it lists the lines that are in the diff; pi
 		{
 			description: 'Review a PR your usual way, and send the findings to Docent.',
 			argsSchema: {
-				pr: z.string().describe('The pull request, as owner/repo#123 or its GitHub URL.'),
+				pr: z.string().describe('The pull request, as owner/repo#123 or its GitHub or Azure DevOps URL.'),
 				reviewer: z.string().optional().describe('Which reviewer in Docent to send the findings to, e.g. "Copper Eagle". Optional when only one is waiting.')
 			}
 		},
@@ -361,7 +369,7 @@ ${findingFormat(reviewerFrom(reviewer))}`
 		{
 			description: "Send the findings from a review you've already done in this conversation to Docent.",
 			argsSchema: {
-				pr: z.string().describe('The pull request, as owner/repo#123 or its GitHub URL.'),
+				pr: z.string().describe('The pull request, as owner/repo#123 or its GitHub or Azure DevOps URL.'),
 				reviewer: z.string().optional().describe('Which reviewer in Docent to send the findings to, e.g. "Copper Eagle". Optional when only one is waiting.')
 			}
 		},

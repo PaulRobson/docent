@@ -10,6 +10,7 @@ import { isUnread, type Generation, type NoteMessage, type PrRecord, type PrRef,
 import { beginRound, dropRound, roundView } from '$lib/storage/rounds';
 import { dismissAgentReview } from '$lib/features/panel/reviewCalls';
 import { coverage } from '$lib/features/rounds/coverage';
+import { isAzure } from '$lib/azure/ref';
 import { isLocal, localName, LOCAL_OWNER } from '$lib/local/ref';
 
 // The start page's lists: saved reviews, and open PRs you're part of on
@@ -37,12 +38,13 @@ export interface DeletedPr extends PrRef {
 	deletedAt: number;
 }
 
-// Where a saved PR stands on GitHub now.
+// Where a saved PR stands on its host now.
 interface PrStatus extends PrRef {
 	head: string;
 	createdAt: string;
 	updatedAt?: string;
 	author?: string;
+	mine?: boolean;
 	state: 'OPEN' | 'CLOSED' | 'MERGED';
 	// Its latest hundred commits, oldest first.
 	commits?: { sha: string; date: string; merge: boolean }[];
@@ -287,9 +289,10 @@ export class StartPage {
 	// one being worked on, or shown. Kept in Docent's settings too.
 	pinnedKeys = $state<string[]>(this.#cached.pinned ?? []);
 	statuses = $state<Record<string, PrStatus>>(this.#cached.statuses ?? {});
-	// What Docent needs before it can do anything: the GitHub CLI signed in,
-	// and a model to use. Null until checked.
+	// What Docent needs before it can do anything: the GitHub CLI or the Azure
+	// CLI signed in, and a model to use. Null until checked.
 	readonly gh = $derived(setup.current?.gh ?? null);
+	readonly signedIn = $derived(!!setup.current?.gh.login || !!setup.current?.az.user);
 	// Where the available models come from: "Claude Code", "Codex", a provider.
 	modelSources = $state<string[] | null>(null);
 	// The reviewer's GitHub login, to tell their own PRs apart.
@@ -319,7 +322,7 @@ export class StartPage {
 	readonly hiddenRows = $derived(this.rows.filter((pr) => this.isHidden(pr) && !this.isPinned(pr) && !this.isInProgress(pr)));
 	readonly done = $derived((this.saved ?? []).filter((pr) => this.isDone(pr) && !this.isHidden(pr) && !this.isPinned(pr)));
 	readonly checked = $derived(this.gh !== null && this.modelSources !== null);
-	readonly ready = $derived(!!this.gh?.login && !!this.modelSources?.length);
+	readonly ready = $derived(this.signedIn && !!this.modelSources?.length);
 	// A local branch needs a model, not the GitHub CLI.
 	readonly localWaiting = $derived(this.modelSources !== null && !this.modelSources.length);
 	readonly local = new LocalBranchForm();
@@ -401,8 +404,8 @@ export class StartPage {
 			.catch(() => {});
 	}
 
-	// Checked on load and every few minutes. A partial answer, without
-	// GitHub's, updates the ones it has and keeps the rest as last known.
+	// Checked on load and every few minutes. A partial answer, without one
+	// host's, updates the ones it has and keeps the rest as last known.
 	#loadStatuses(list: SavedPr[], force = false) {
 		if (!list.length || (!force && Date.now() - this.#statusesAt < 5 * 60_000)) return;
 		this.#statusesAt = Date.now();
@@ -444,6 +447,7 @@ export class StartPage {
 
 	isMine(pr: SavedPr) {
 		if (isLocal(pr.owner)) return false;
+		if (isAzure(pr.owner)) return !!this.statuses[keyOf(pr)]?.mine;
 		return !!this.involvedOf(pr)?.mine || (!!this.login && this.authorOf(pr) === this.login);
 	}
 

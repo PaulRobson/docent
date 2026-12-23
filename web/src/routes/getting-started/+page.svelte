@@ -76,8 +76,9 @@
 		</button>
 	</div>
 	<p class="lede">
-		Docent runs on your machine. It reads pull requests and posts your reviews through GitHub’s own CLI, as you, and uses a model you choose for the summaries,
-		slices and reviewers. Those two are all it needs. A branch of a local git repo needs only the model.
+		Docent runs on your machine. It reads pull requests and posts your reviews as you, signed in through the GitHub CLI or the Azure CLI, and uses a model you
+		choose for the summaries, slices and reviewers. The CLI for where your pull requests are and a model are all it needs. A branch of a local git repo needs
+		only the model.
 	</p>
 
 	{#if error}
@@ -103,6 +104,27 @@
 					<p class="status">
 						Not installed. Get it from <a href="https://cli.github.com" target="_blank" rel="noreferrer">cli.github.com</a>, then run
 						<code>gh auth login</code>.
+					</p>
+				{/if}
+			</div>
+		</li>
+
+		<li>
+			<StateMark state={check?.az.user ? 'done' : 'todo'} />
+			<div class="step">
+				<h3>Sign in to the Azure CLI</h3>
+				<p>Only for pull requests on Azure DevOps. Docent reads each PR and posts your review with the account <code>az</code> is signed in with.</p>
+				{#if !check}
+					<p class="status faint">Checking…</p>
+				{:else if check.az.user}
+					<p class="status ok">Signed in as {check.az.user}.</p>
+				{:else if check.az.installed}
+					<p class="status">Installed, but not signed in. Run <code>az login</code>.</p>
+				{:else}
+					<p class="status">
+						Not installed. Get it from <a href="https://learn.microsoft.com/cli/azure/install-azure-cli" target="_blank" rel="noreferrer">Microsoft</a>, then
+						run
+						<code>az login</code>.
 					</p>
 				{/if}
 			</div>

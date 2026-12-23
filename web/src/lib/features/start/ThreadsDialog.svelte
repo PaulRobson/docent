@@ -5,6 +5,7 @@
 	import InlineText from '$lib/ui/InlineText.svelte';
 	import ThreadTriage from '$lib/features/threads/ThreadTriage.svelte';
 	import { PrThreads } from '$lib/features/threads/prThreads.svelte';
+	import { hostName, prName } from '$lib/ui/pr';
 	import type { PrRef } from '$lib/types';
 
 	// A PR's GitHub threads gone through from the start page, without opening
@@ -26,9 +27,9 @@
 	});
 </script>
 
-<Dialog label="GitHub threads" width={760} {onclose}>
+<Dialog label="{hostName(pr.owner)} threads" width={760} {onclose}>
 	<header>
-		<span class="faint mono">{pr.owner}/{pr.repo} #{pr.number}</span>
+		<span class="faint mono">{prName(pr)}</span>
 		<span class="title"><InlineText text={title} /></span>
 		<button class="icon close" aria-label="Close" title="Close" onclick={onclose}>
 			<Icon name="close" />

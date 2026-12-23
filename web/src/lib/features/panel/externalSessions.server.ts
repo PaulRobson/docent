@@ -7,6 +7,8 @@ import type { ExternalReviewer } from '../../storage/settings.server.js';
 import { prRef } from '../../storage/rounds.server.js';
 import { githubHost } from '../../github/host.server.js';
 import { isLocal } from '../../local/ref.js';
+import { azurePrUrl, azureRepo, isAzure } from '../../azure/ref.js';
+import { hostName } from '../../ui/pr.js';
 
 // An external reviewer: the reviewer's own tooling - a skill, a command, a
 // prompt - run as an unattended Claude Code session. It reads the PR through
@@ -89,6 +91,14 @@ export function verdictOf(out: unknown): SessionResult['verdict'] {
 }
 
 export function fillCommand(command: string, pr: { owner: string; repo: string; number: string; round?: number }): string {
+	if (isAzure(pr.owner)) {
+		const { org, project, repo } = azureRepo(pr.owner, pr.repo);
+		return command
+			.replaceAll('{pr_url}', azurePrUrl(pr))
+			.replaceAll('{owner}', `${org}/${project}`)
+			.replaceAll('{repo}', repo)
+			.replaceAll('{number}', pr.number);
+	}
 	const url = isLocal(pr.owner) ? '' : `https://${githubHost()}/${pr.owner}/${pr.repo}/pull/${pr.number}`;
 	return command.replaceAll('{pr_url}', url).replaceAll('{owner}', pr.owner).replaceAll('{repo}', pr.repo).replaceAll('{number}', pr.number);
 }
@@ -103,7 +113,7 @@ the author, and why it was raised - and, if the review ends with an overall reco
 filtered them out of what it would post, such as to a local-only list - hand those back too, each \
 with why it was set aside; Docent's editor makes the final call on them. Leave out positive \
 observations. Nobody is here to answer questions or approve actions: don't ask, and don't post \
-anything to GitHub.`;
+anything to ${hostName(owner)}.`;
 }
 
 export function runClaudeSession(

@@ -4,6 +4,8 @@ import { persistent } from '../storage/persistent.server.js';
 import type { AutoMerge } from '../types.js';
 import { isLocal } from '../local/ref.js';
 import { localMergeBase, localMeta } from '../local/localGit.server.js';
+import { azureMergeBase, azurePull, azureViewer } from '../azure/pr.server.js';
+import { isAzure } from '../azure/ref.js';
 
 // GitHub through the gh CLI, signed in as the reviewer. Its answers - a big
 // PR's files with their patches, say - can run well past Node's 1MB default
@@ -40,7 +42,9 @@ export function pull(owner: string, repo: string, number: string): Promise<Pull>
 		'{title: .title, body: .body, htmlUrl: .html_url, author: .user.login, head: .head.sha, base: .base.sha, autoMerge: (.auto_merge | if . == null then null else {by: .enabled_by.login, method: .merge_method} end)}';
 	const read = isLocal(owner)
 		? localMeta(repo, number).then(({ title, body, head, base }): Pull => ({ title, body, htmlUrl: '', head, base, autoMerge: null }))
-		: gh(['api', `repos/${owner}/${repo}/pulls/${number}`, '--jq', fields]).then((out) => JSON.parse(out) as Pull);
+		: isAzure(owner)
+			? azurePull({ owner, repo, number })
+			: gh(['api', `repos/${owner}/${repo}/pulls/${number}`, '--jq', fields]).then((out) => JSON.parse(out) as Pull);
 	pulls.set(key, { at: Date.now(), pull: read });
 	read.catch(() => pulls.delete(key));
 	return read;
@@ -49,6 +53,7 @@ export function pull(owner: string, repo: string, number: string): Promise<Pull>
 // Where `head` left `base`: what a PR's diff is measured from.
 export async function mergeBase(owner: string, repo: string, number: string, base: string, head: string): Promise<string> {
 	if (isLocal(owner)) return localMergeBase(repo, number, base, head);
+	if (isAzure(owner)) return azureMergeBase(owner, repo, base, head);
 	return (await gh(['api', `repos/${owner}/${repo}/compare/${base}...${head}`, '--jq', '.merge_base_commit.sha'])).trim();
 }
 
@@ -60,3 +65,6 @@ export function viewerLogin(): Promise<string> {
 	viewer.login.catch(() => (viewer.login = null));
 	return viewer.login;
 }
+
+// The reviewer's name on the host a repo is on.
+export const viewerOn = async (owner: string, repo: string): Promise<string> => (isAzure(owner) ? (await azureViewer(owner, repo)).displayName : viewerLogin());

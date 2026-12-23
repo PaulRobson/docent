@@ -1,25 +1,33 @@
 <script lang="ts">
 	import Icon from '$lib/ui/Icon.svelte';
 	import { githubUrl } from '$lib/ui/github';
-	import { localName } from '$lib/local/ref';
+	import { azureRepoUrl } from '$lib/azure/ref';
+	import { repoName } from '$lib/ui/pr';
 	// A heading per repo or author on the start page: the repo linking to its
 	// pull requests on GitHub, or the author with their avatar, how many PRs
 	// are under it, and folding them away. A `local` group, of local branches,
-	// has nothing on GitHub to link to or show.
+	// has nothing on GitHub to link to or show. An `azure` one links to Azure
+	// DevOps, and its author has no picture that shows without a sign-in.
 	let {
 		label,
 		count,
 		byRepo,
 		local = false,
+		azure = false,
 		folded,
 		ontoggle
-	}: { label: string; count: number; byRepo: boolean; local?: boolean; folded: boolean; ontoggle: () => void } = $props();
-	const name = $derived(local && byRepo ? localName(label.slice(label.indexOf('/') + 1)) : label);
+	}: { label: string; count: number; byRepo: boolean; local?: boolean; azure?: boolean; folded: boolean; ontoggle: () => void } = $props();
+	const [owner, repo] = $derived(label.split('/'));
+	const name = $derived(byRepo ? repoName(owner, repo) : label);
 </script>
 
 <h3 class="group">
 	{#if local}
 		{name}
+	{:else if byRepo && azure}
+		<a class="group-link" href="{azureRepoUrl(owner, repo)}/pullrequests" target="_blank" rel="noreferrer" title="{name}’s pull requests on Azure DevOps"
+			>{name}</a
+		>
 	{:else if byRepo}
 		<a class="group-link" href={githubUrl(`${label}/pulls`)} target="_blank" rel="noreferrer" title="{label}’s pull requests on GitHub">
 			<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
@@ -30,7 +38,7 @@
 			>
 			{label}
 		</a>
-	{:else if label !== 'Author not known yet'}
+	{:else if !azure && label !== 'Author not known yet'}
 		<img class="avatar" src={githubUrl(`${label}.png?size=48`)} alt="" width="20" height="20" loading="lazy" />
 		{label}
 	{:else}

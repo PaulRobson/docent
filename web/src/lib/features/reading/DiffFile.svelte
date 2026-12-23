@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { prUrl } from '$lib/api/client';
 	import Icon from '$lib/ui/Icon.svelte';
-	import { githubUrl } from '$lib/ui/github';
+	import { isAzure } from '$lib/azure/ref';
+	import { prLink } from '$lib/ui/pr';
 	import { isLocal } from '$lib/local/ref';
 	import { onDismiss } from '$lib/ui/dismiss';
 	import { untrack } from 'svelte';
@@ -263,10 +264,12 @@
 	// Your threads on the file as a whole, which sit on its header too.
 	const fileThreads = $derived(session.record.notes.filter((n) => n.path === file.filename && !n.start));
 
-	// The file on GitHub's view of the PR, for one there's no diff of here:
+	// The file on the host's view of the PR, for one there's no diff of here:
 	// GitHub anchors each file by its path's SHA-256.
 	let anchor = $state('');
-	const githubFile = $derived(githubUrl(`${prRef.owner}/${prRef.repo}/pull/${prRef.number}/files${anchor}`));
+	const githubFile = $derived(
+		isAzure(prRef.owner) ? `${prLink(prRef)}?_a=files&path=${encodeURIComponent(`/${file.filename}`)}` : `${prLink(prRef)}/files${anchor}`
+	);
 	$effect(() => {
 		if (file.patch) return;
 		crypto.subtle.digest('SHA-256', new TextEncoder().encode(file.filename)).then((hash) => {
@@ -507,7 +510,7 @@
 					unread={p.mark.kind === 'finding' ? !!p.mark.unread : !!p.mark.note && isUnread(p.mark.note)}
 					settled={(!!p.mark.note && isConcluded(p.mark.note)) || !!p.mark.github?.resolved}
 					unreadLabel={p.mark.kind === 'finding' ? 'New answer' : 'New reply'}
-					label="{p.mark.kind === 'finding' ? 'Finding' : p.mark.kind === 'github' ? 'GitHub thread' : 'Thread'} from {p.mark.who}"
+					label="{p.mark.kind === 'finding' ? 'Finding' : p.mark.kind === 'github' ? `${session.host} thread` : 'Thread'} from {p.mark.who}"
 					onclick={() => (session.openMark = session.openMark === p.mark.id ? null : p.mark.id)}
 					onpointerenter={() => (hovered = p.mark.id)}
 					onpointerleave={() => (hovered = null)}
@@ -518,7 +521,7 @@
 			{#if session.openMark === p.mark.id}
 				<Floating
 					anchor={openAnchor}
-					label={p.mark.github ? 'GitHub thread' : p.mark.note ? 'Thread' : 'Finding'}
+					label={p.mark.github ? `${session.host} thread` : p.mark.note ? 'Thread' : 'Finding'}
 					tone={p.mark.kind === 'finding' ? 'agent' : 'plain'}
 				>
 					{#if p.mark.github}
@@ -617,7 +620,7 @@
 	{#if !collapsed && !file.patch}
 		<div class="diff unshown">
 			<span class="faint">{noDiffReason(file)}</span>
-			{#if !isLocal(prRef.owner)}<a href={githubFile} target="_blank" rel="noreferrer">View on GitHub</a>{/if}
+			{#if !isLocal(prRef.owner)}<a href={githubFile} target="_blank" rel="noreferrer">View on {session.host}</a>{/if}
 		</div>
 	{:else if !collapsed}
 		<div class="diff">

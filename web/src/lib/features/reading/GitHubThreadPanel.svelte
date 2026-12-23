@@ -21,10 +21,10 @@
 		if (thread.start && thread.end) {
 			const { line: a } = thread.start;
 			const { line: b } = thread.end;
-			return `${file} · ${lineSpan(a, b)} · on GitHub`;
+			return `${file} · ${lineSpan(a, b)} · on ${session.host}`;
 		}
-		if (thread.outdated) return `${file} · outdated${thread.originalLine ? `, left on line ${thread.originalLine}` : ''} · on GitHub`;
-		return `${file} · the whole file · on GitHub`;
+		if (thread.outdated) return `${file} · outdated${thread.originalLine ? `, left on line ${thread.originalLine}` : ''} · on ${session.host}`;
+		return `${file} · the whole file · on ${session.host}`;
 	});
 </script>
 
@@ -36,7 +36,7 @@
 		</button>
 	</header>
 	<div class="state">
-		<span class="faint">{thread.resolved ? 'Resolved on GitHub' : 'Open on GitHub'}</span>
+		<span class="faint">{thread.resolved ? 'Resolved' : 'Open'} on {session.host}</span>
 		<a class="link" href="{session.base}?thread={thread.id}">Open on the Overview</a>
 	</div>
 	<ol class="messages">

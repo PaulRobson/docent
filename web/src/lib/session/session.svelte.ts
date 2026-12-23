@@ -13,6 +13,7 @@ import { readChoice, readPref, writeChoice, writePref } from '../ui/prefs';
 import { emptyRecord, getRecord, updateRecord } from '../storage/record';
 import { beginRound, dropRound, keepRound, roundView } from '../storage/rounds';
 import { isLocal, localName } from '../local/ref';
+import { hostName } from '../ui/pr';
 import {
 	isUnread,
 	type FeedbackItem,
@@ -193,6 +194,11 @@ export class PrSession {
 	// A review of a local branch, with nothing on GitHub.
 	get local(): boolean {
 		return isLocal(this.ref.owner);
+	}
+
+	// What the PR's host is called.
+	get host(): string {
+		return hostName(this.ref.owner);
 	}
 
 	async open() {
