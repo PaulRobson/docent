@@ -1,5 +1,5 @@
 import { promisify } from 'node:util';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchPrStatuses, withoutReviews } from '../github/github.server';
 import {
 	azureComments,
@@ -90,12 +90,14 @@ let threads: object[];
 let refuse: (method: string, path: string, nth: number) => boolean;
 let commits: string[];
 let pullFields: object;
+let bobsVote: number;
 
 beforeEach(() => {
 	calls = [];
 	threads = [];
 	commits = [];
 	pullFields = {};
+	bobsVote = -5;
 	refuse = () => false;
 	let id = 100;
 	vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
@@ -106,9 +108,15 @@ beforeEach(() => {
 		const nth = calls.filter((c) => c.method === method && c.path === path).length;
 		if (refuse(method, path, nth)) return Response.json({ message: 'TF400000: Refused.' }, { status: 403 });
 		if (path.startsWith('pullRequests/404')) return Response.json({ message: 'Not found' }, { status: 404 });
-		if (method === 'POST') return Response.json({ id: id++ });
+		if (method === 'POST') {
+			threads.push({ ...JSON.parse(init.body as string), id });
+			return Response.json({ id: id++ });
+		}
 		if (method === 'DELETE') return new Response('');
-		if (method === 'PUT') return Response.json({});
+		if (method === 'PUT') {
+			bobsVote = JSON.parse(init.body as string).vote;
+			return Response.json({});
+		}
 		if (path.endsWith('connectionData')) return Response.json({ authenticatedUser: { id: 'b-2', providerDisplayName: 'Bob' } });
 		if (path.endsWith('/threads')) return Response.json({ value: threads });
 		if (path.endsWith('/commits'))
@@ -130,7 +138,7 @@ beforeEach(() => {
 			creationDate: '2026-01-01T00:00:00Z',
 			createdBy: ann,
 			reviewers: [
-				{ ...bob, vote: -5 },
+				{ ...bob, vote: bobsVote },
 				{ id: 'team', displayName: 'Team', vote: 10, isContainer: true }
 			],
 			...pullFields
@@ -249,6 +257,165 @@ describe('posting a review', () => {
 			threadContext: { rightFileStart: { line: 5 }, rightFileEnd: { line: 5 } }
 		});
 		expect(threadToPost({ path: 'a', body: 'b', line: 2, side: 'LEFT' }, 2, undefined)).toMatchObject({ threadContext: { leftFileStart: { line: 2 } } });
+	});
+});
+
+describe('a review whose answer was lost', () => {
+	const comment = (body: string) => ({ path: 'src/app.ts', body, line: 5, side: 'RIGHT' as const });
+	const payload = { event: 'APPROVE' as const, body: 'Overall', comments: [comment('One'), comment('Two')] };
+	const wrote = (method: string) => calls.filter((c) => c.method === method);
+	const said = (from = 0) =>
+		wrote('POST')
+			.slice(from)
+			.map((c) => c.body.comments[0].content);
+	const attempts = () => [...new Set(wrote('POST').map((c) => c.body.properties['Docent.Post'].$value.split(':')[0]))];
+	const reading = (method: string, path: string) => method === 'GET' && path.endsWith('/threads');
+
+	let number = 1000;
+	let pr: typeof ref;
+	// The write whose answer is lost, how, and whether it arrives.
+	let lose: { method: string; nth: number; lands: boolean; answer?: () => Response } | null;
+	let late: object[];
+
+	beforeEach(() => {
+		pr = { ...ref, number: String(number++) };
+		late = [];
+		lose = null;
+		const answer = fetch;
+		vi.stubGlobal('setTimeout', (done: () => void) => setImmediate(done));
+		vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+			const vote = bobsVote;
+			const res = await answer(input, init);
+			if (!lose || init.method !== lose.method || wrote(lose.method).length !== lose.nth) return res;
+			if (!lose.lands && lose.method === 'POST') late.push(threads.pop()!);
+			if (!lose.lands) bobsVote = vote;
+			if (lose.answer) return lose.answer();
+			throw new TypeError('fetch failed');
+		});
+	});
+
+	afterEach(() => vi.unstubAllGlobals());
+
+	it.each([
+		['a dropped connection', undefined],
+		['a 503', () => Response.json({}, { status: 503 })],
+		['an unreadable answer', () => new Response('<html>')],
+		['an empty answer', () => new Response('')]
+	])('is posted once when a thread landed (%s)', async (_, answer) => {
+		lose = { method: 'POST', nth: 2, lands: true, answer };
+		await postAzureReview(pr, payload);
+		expect(said()).toEqual(['One', 'Two', 'Overall']);
+		expect(wrote('PUT')).toHaveLength(1);
+		expect(wrote('DELETE')).toEqual([]);
+		expect(wrote('POST')[0].body.properties['Docent.Post']).toEqual({ $type: 'System.String', $value: expect.stringMatching(/^[\w-]+:0$/) });
+		expect(azurePostedSince(pr, 0)).not.toBeNull();
+	});
+
+	it('is posted once when the vote landed', async () => {
+		lose = { method: 'PUT', nth: 1, lands: true };
+		await postAzureReview(pr, payload);
+		expect(wrote('PUT')).toHaveLength(1);
+		expect(wrote('DELETE')).toEqual([]);
+	});
+
+	it.each([
+		['POST', 2, false, '1 of its 3 comments is posted. The next one may still appear.'],
+		['POST', 2, true, '1 of its 3 comments is posted. The next one may still appear.'],
+		['PUT', 1, false, '3 of its 3 comments are posted. Your vote may still appear.'],
+		['PUT', 1, true, '3 of its 3 comments are posted. Your vote may still appear.']
+	])("stays, and says so, when the lost %s %i isn't found (reads refused: %s)", async (method, nth, refused, message) => {
+		lose = { method, nth, lands: false };
+		if (refused) refuse = (m, path) => reading(m, path) || (method === 'PUT' && m === 'GET' && path === `pullRequests/${pr.number}`);
+		await expect(postAzureReview(pr, payload)).rejects.toThrow(message);
+		const from = calls.findLastIndex((c) => c.method === method);
+		expect(calls.slice(from + 1).map((c) => c.method)).toEqual(['GET', 'GET', 'GET']);
+		expect(azurePostedSince(pr, 0)).toBeNull();
+	});
+
+	it("leaves the count out when there's only a vote", async () => {
+		lose = { method: 'PUT', nth: 1, lands: false };
+		await expect(postAzureReview(pr, { event: 'APPROVE', body: '', comments: [] })).rejects.toThrow("didn't confirm the review. Your vote may still appear.");
+	});
+
+	it.each([
+		['never landed', false, ['Two', 'Overall']],
+		['landed late', true, ['Overall']]
+	])('is carried on by posting it again when the thread %s', async (_, landed, rest) => {
+		lose = { method: 'POST', nth: 2, lands: false };
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('carries on');
+		if (landed) threads.push(...late);
+		await postAzureReview(pr, payload);
+		expect(said(2)).toEqual(rest);
+		expect(attempts()).toHaveLength(1);
+		expect(wrote('PUT')).toHaveLength(1);
+		expect(wrote('DELETE')).toEqual([]);
+		await postAzureReview(pr, payload);
+		expect(attempts()).toHaveLength(2);
+	});
+
+	it("isn't voted on again when the vote landed late", async () => {
+		lose = { method: 'PUT', nth: 1, lands: false };
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('carries on');
+		bobsVote = 10;
+		refuse = (method) => method === 'PUT';
+		await postAzureReview(pr, payload);
+		expect(said()).toHaveLength(3);
+		expect(wrote('PUT')).toHaveLength(1);
+	});
+
+	it('posts a thread again that was deleted since', async () => {
+		lose = { method: 'PUT', nth: 1, lands: false };
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('carries on');
+		Object.assign((threads[0] as RawThread).comments[0], { isDeleted: true });
+		Object.assign(threads[1], { isDeleted: true });
+		await postAzureReview(pr, payload);
+		expect(said(3)).toEqual(['One', 'Two']);
+	});
+
+	it('is posted afresh when it has changed', async () => {
+		lose = { method: 'POST', nth: 2, lands: false };
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('carries on');
+		await postAzureReview(pr, { ...payload, body: 'Changed' });
+		expect(said(2)).toEqual(['One', 'Two', 'Changed']);
+		expect(attempts()).toHaveLength(2);
+	});
+
+	it('is deleted in full when the rest is refused, with what landed late', async () => {
+		lose = { method: 'POST', nth: 2, lands: false };
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('carries on');
+		refuse = (method, _, nth) => {
+			if (method !== 'POST' || nth !== 4) return false;
+			threads.push(...late);
+			return true;
+		};
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('TF400000: Refused.');
+		expect(wrote('DELETE').map((c) => c.path.split('/')[3])).toEqual(['100', '102', '101']);
+		refuse = () => false;
+		threads = [];
+		await postAzureReview(pr, payload);
+		expect(attempts()).toHaveLength(2);
+	});
+
+	it("is still carried on after its threads couldn't be read", async () => {
+		lose = { method: 'POST', nth: 2, lands: false };
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('carries on');
+		refuse = reading;
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('TF400000: Refused.');
+		refuse = () => false;
+		await postAzureReview(pr, payload);
+		expect(said(2)).toEqual(['Two', 'Overall']);
+		expect(attempts()).toHaveLength(1);
+		expect(wrote('DELETE')).toEqual([]);
+	});
+
+	it("isn't shared by two posts at once", async () => {
+		await Promise.all([postAzureReview(pr, payload), postAzureReview(pr, payload)]);
+		expect(attempts()).toHaveLength(2);
+		calls = [];
+		lose = { method: 'POST', nth: 1, lands: false };
+		await expect(postAzureReview(pr, payload)).rejects.toThrow('carries on');
+		await Promise.all([postAzureReview(pr, payload), postAzureReview(pr, payload)]);
+		expect(attempts()).toHaveLength(2);
 	});
 });
 

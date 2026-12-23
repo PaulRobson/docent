@@ -378,38 +378,143 @@ async function trackingIds({ owner, repo, number }: PrRef, iteration: number): P
 	return ids;
 }
 
-// Reviews posted in full, for telling whether one whose answer was lost
-// went through: the threads alone don't say whether all of it did.
+// Reviews posted in full, for telling a page that lost Docent's answer
+// whether its review went through.
 const posted = persistent('azure.posted', () => new Map<string, number>());
 
 const keyOf = ({ owner, repo, number }: PrRef) => `${owner}/${repo}/${number}`;
 
 export const azurePostedSince = (ref: PrRef, since: number): string | null => ((posted.get(keyOf(ref)) ?? -Infinity) >= since ? azurePrUrl(ref) : null);
 
+// One go at posting a review. Its threads carry its id, so they can be found
+// on the PR when Azure DevOps' answer to posting them is lost.
+interface Attempt {
+	id: string;
+	sent: string;
+	resumed: boolean;
+}
+
+interface Made {
+	index: number;
+	id: number;
+}
+
+// Each PR's attempt whose outcome isn't known, for posting the same review
+// again to carry on from.
+const unfinished = persistent('azure.unfinished', () => new Map<string, Attempt>());
+
+// Takes the PR's unfinished attempt when it sent the same, else starts one.
+// It's taken out, so two posts at once never share one.
+function takeAttempt(ref: PrRef, sent: string): Attempt {
+	const kept = unfinished.get(keyOf(ref));
+	unfinished.delete(keyOf(ref));
+	return kept?.sent === sent ? kept : { id: crypto.randomUUID(), sent, resumed: false };
+}
+
+const POST_MARK = 'Docent.Post';
+
+// The attempt's threads that are on the PR now.
+async function threadsMade(ref: PrRef, { id }: Attempt): Promise<Made[]> {
+	return (await threadsOf(ref)).flatMap((t) => {
+		const [attempt, index] = String(t.properties?.[POST_MARK]?.$value).split(':');
+		return attempt === id && !t.isDeleted && t.comments[0] && !t.comments[0].isDeleted ? [{ index: Number(index), id: t.id }] : [];
+	});
+}
+
+// Anything else leaves open whether Azure DevOps did what it was asked.
+const isRefusal = (err: unknown) => err instanceof AzureError && err.status < 500;
+
+const LOOK_AFTER = [500, 1500, 2500];
+
+// Sends a write. When its answer is lost, looks for what it did on the PR,
+// and fails only if that isn't there.
+async function writeOrFind<T>(write: () => Promise<T>, find: () => Promise<T | undefined>): Promise<T> {
+	try {
+		return await write();
+	} catch (err) {
+		if (isRefusal(err)) throw err;
+		for (const wait of LOOK_AFTER) {
+			await new Promise((resolve) => setTimeout(resolve, wait));
+			const found = await find().catch(() => undefined);
+			if (found !== undefined) return found;
+		}
+		throw err;
+	}
+}
+
+function postThread(ref: PrRef, attempt: Attempt, index: number, thread: object): Promise<Made> {
+	const body = { ...thread, properties: { ...MARKDOWN, [POST_MARK]: { $type: 'System.String', $value: `${attempt.id}:${index}` } } };
+	return writeOrFind(
+		async () => ({ index, id: (await azureGit<{ id: number }>(ref.owner, ref.repo, `pullRequests/${ref.number}/threads`, { method: 'POST', body })).id }),
+		async () => (await threadsMade(ref, attempt)).find((m) => m.index === index)
+	);
+}
+
+const hasVote = async (ref: PrRef, me: Identity, vote: number) =>
+	!!(await rawPull(ref)).reviewers?.some((r) => plainId(r.id) === plainId(me.id) && r.vote === vote);
+
+async function castVote(ref: PrRef, me: Identity, vote: number): Promise<void> {
+	await writeOrFind(
+		async () => {
+			await azureGit(ref.owner, ref.repo, `pullRequests/${ref.number}/reviewers/${me.id}`, { method: 'PUT', body: { id: me.id, vote } });
+			return true;
+		},
+		async () => (await hasVote(ref, me, vote)) || undefined
+	);
+}
+
+// Deletes what a refused attempt posted, leaving nothing for another try to
+// repeat. A resumed one's threads are read again, as one from before may
+// have turned up since.
+async function undo(ref: PrRef, attempt: Attempt, made: Made[], refusal: Error): Promise<never> {
+	const late = attempt.resumed ? await threadsMade(ref, attempt).catch(() => []) : [];
+	const ids = new Set([...made, ...late].map((m) => m.id));
+	const undone = await Promise.allSettled(
+		[...ids].map((id) => azureGit(ref.owner, ref.repo, `pullRequests/${ref.number}/threads/${id}/comments/1`, { method: 'DELETE' }))
+	);
+	const left = undone.filter((r) => r.status === 'rejected').length;
+	if (!left) throw refusal;
+	throw new Error(`${refusal.message} ${left} of its comments had already been posted and couldn't be deleted again: delete them on the PR before you retry.`);
+}
+
 // Posts a review as a thread per comment, one for its body, and a vote.
 // Azure DevOps takes each on its own, so if one is refused those before it
-// are deleted again, leaving nothing for another try to repeat. The vote
-// goes last, as it can complete the PR.
+// are deleted again. If it isn't known whether one was taken, they stay, as
+// a vote that arrives late must keep its comments, and posting the same
+// review again adds only what's missing. The vote goes last, as it can
+// complete the PR.
 export async function postAzureReview(ref: PrRef, payload: ReviewPayload): Promise<{ url: string }> {
 	await confirmAccount();
-	const { owner, repo, number } = ref;
-	const threads = `pullRequests/${number}/threads`;
-	const [iterations, me] = await Promise.all([iterationsOf(ref), azureViewer(owner, repo)]);
+	const [iterations, me] = await Promise.all([iterationsOf(ref), azureViewer(ref.owner, ref.repo)]);
 	const iteration = iterations.at(-1)?.id ?? 1;
 	const tracking = payload.comments.length ? await trackingIds(ref, iteration) : new Map<string, number>();
-	const bodies = payload.comments.map((c) => threadToPost(c, iteration, tracking.get(`/${c.path}`)));
-	if (payload.body) bodies.push({ comments: [{ parentCommentId: 0, content: payload.body, commentType: 'text' }], status: 'active', properties: MARKDOWN });
-	const made: number[] = [];
+	const threads = payload.comments.map((c) => threadToPost(c, iteration, tracking.get(`/${c.path}`)));
+	if (payload.body) threads.push({ comments: [{ parentCommentId: 0, content: payload.body, commentType: 'text' }], status: 'active' });
+	const vote = payload.event && VOTES[payload.event];
+
+	const attempt = takeAttempt(ref, JSON.stringify([me.id, payload]));
+	const keep = () => unfinished.set(keyOf(ref), { ...attempt, resumed: true });
+	const made = attempt.resumed
+		? await threadsMade(ref, attempt).catch((err) => {
+				keep();
+				throw err;
+			})
+		: [];
+	const missing = () => threads.flatMap((_, index) => (made.some((m) => m.index === index) ? [] : [index]));
 	try {
-		for (const body of bodies) made.push((await azureGit<{ id: number }>(owner, repo, threads, { method: 'POST', body })).id);
-		const vote = payload.event && VOTES[payload.event];
-		if (vote) await azureGit(owner, repo, `pullRequests/${number}/reviewers/${me.id}`, { method: 'PUT', body: { id: me.id, vote } });
+		for (const index of missing()) made.push(await postThread(ref, attempt, index, threads[index]));
+		// A vote from before may have arrived, and completed the PR.
+		const voted = !!vote && attempt.resumed && (await hasVote(ref, me, vote).catch(() => false));
+		if (vote && !voted) await castVote(ref, me, vote);
 	} catch (err) {
-		const undone = await Promise.allSettled(made.map((id) => azureGit(owner, repo, `${threads}/${id}/comments/1`, { method: 'DELETE' })));
-		const left = undone.filter((r) => r.status === 'rejected').length;
-		if (!left) throw err;
+		if (isRefusal(err)) return undo(ref, attempt, made, err as Error);
+		keep();
+		const left = missing().length;
+		const there = threads.length - left;
+		const count = threads.length ? ` ${there} of its ${threads.length} comments ${there === 1 ? 'is' : 'are'} posted.` : '';
 		throw new Error(
-			`${(err as Error).message} ${left} of its comments had already been posted and couldn't be deleted again: delete them on the PR before you retry.`
+			`Azure DevOps didn't confirm the review.${count} ${left ? 'The next one' : 'Your vote'} may still appear. Posting it again from Docent carries on where this left off.`,
+			{ cause: err }
 		);
 	}
 	posted.set(keyOf(ref), Date.now());
