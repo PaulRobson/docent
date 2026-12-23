@@ -1,6 +1,12 @@
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// A database of its own, as another test file's process may be writing the
+// shared one.
+vi.hoisted(() => {
+	process.env.DOCENT_DATA_DIR = `${process.env.DOCENT_DATA_DIR}-azure-client`;
+});
+
 const az = vi.hoisted(() => vi.fn<(command: string) => Promise<{ stdout: string }>>());
 
 vi.mock('node:child_process', async (importOriginal) => ({

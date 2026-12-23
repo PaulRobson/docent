@@ -39,7 +39,7 @@ A review moves through four steps, shown along the top:
 
 ### On Azure DevOps
 
-Paste a PR's link, such as `https://dev.azure.com/org/project/_git/repo/pullrequest/123`. Azure DevOps Server isn't supported. A review works as it does for GitHub, except:
+Paste a PR's link, such as `https://dev.azure.com/org/project/_git/repo/pullrequest/123`. PRs from forks and Azure DevOps Server aren't supported. A review works as it does for GitHub, except:
 
 - Each comment is posted as its own thread, as is the review's text. **Approve** sets your vote to Approved, **Request changes** sets it to Waiting for author, and **Comment** leaves it as it is.
 - A review can't be left pending.

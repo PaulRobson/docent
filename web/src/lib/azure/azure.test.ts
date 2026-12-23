@@ -1,7 +1,17 @@
 import { promisify } from 'node:util';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchPrStatuses, withoutReviews } from '../github/github.server';
-import { azureComments, azureConversation, azurePostedSince, postAzureReview, threadToPost } from './pr.server';
+import {
+	azureComments,
+	azureConversation,
+	azurePostedSince,
+	azurePull,
+	azureReviews,
+	azureStatus,
+	postAzureReview,
+	threadToPost,
+	type RawThread
+} from './pr.server';
 import { azureName, azurePrUrl, isAzure, parseAzureUrl } from './ref';
 
 // A database of its own, as another test file's process may be writing the
@@ -78,10 +88,14 @@ const lines = (from: number, to: number) => ({ threadContext: { filePath: '/src/
 let calls: { method: string; path: string; body?: any }[];
 let threads: object[];
 let refuse: (method: string, path: string, nth: number) => boolean;
+let commits: string[];
+let pullFields: object;
 
 beforeEach(() => {
 	calls = [];
 	threads = [];
+	commits = [];
+	pullFields = {};
 	refuse = () => false;
 	let id = 100;
 	vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
@@ -97,7 +111,9 @@ beforeEach(() => {
 		if (method === 'PUT') return Response.json({});
 		if (path.endsWith('connectionData')) return Response.json({ authenticatedUser: { id: 'b-2', providerDisplayName: 'Bob' } });
 		if (path.endsWith('/threads')) return Response.json({ value: threads });
-		if (path.endsWith('/commits')) return Response.json({ value: [] });
+		if (path.endsWith('/commits'))
+			return Response.json({ value: commits.map((commitId) => ({ commitId, author: { date: '2026-01-01T00:00:00Z' }, comment: 'A commit' })) });
+		if (path.startsWith('commits/')) return Response.json({ parents: ['before', 'merged'] });
 		if (path.endsWith('/changes')) return Response.json({ changeEntries: [{ changeTrackingId: 5, item: { path: '/src/app.ts' } }] });
 		if (path.endsWith('/iterations'))
 			return Response.json({
@@ -116,7 +132,8 @@ beforeEach(() => {
 			reviewers: [
 				{ ...bob, vote: -5 },
 				{ id: 'team', displayName: 'Team', vote: 10, isContainer: true }
-			]
+			],
+			...pullFields
 		});
 	});
 });
@@ -127,7 +144,7 @@ describe('what people said', () => {
 			thread(1, [said(1, bob, 'On the latest', 2), said(2, ann, 'Done', 3)], { ...lines(3, 5), ...on(2, 2), status: 'fixed' }),
 			thread(2, [said(1, ann, 'Followed', 1)], {
 				...lines(9, 9),
-				...on(1, 1, { trackingCriteria: { origRightFileStart: at(4), origRightFileEnd: at(4) } })
+				...on(1, 1, { trackingCriteria: { firstComparingIteration: 2, secondComparingIteration: 2, origRightFileStart: at(4), origRightFileEnd: at(4) } })
 			}),
 			thread(3, [said(1, ann, 'Changed since', 1)], { ...lines(6, 7), ...on(1, 1) }),
 			thread(4, [said(1, ann, 'Whole file', 1)], { threadContext: { filePath: '/src/app.ts' }, ...on(1, 1) }),
@@ -136,33 +153,56 @@ describe('what people said', () => {
 				publishedDate: '2026-01-04T00:00:00Z',
 				properties: { CodeReviewThreadType: { $value: 'VoteUpdate' } }
 			}),
-			thread(7, [{ ...said(1, ann, 'Gone', 1), isDeleted: true }], lines(1, 1))
+			thread(7, [{ ...said(1, ann, 'Gone', 1), isDeleted: true }], lines(1, 1)),
+			thread(8, [said(1, ann, 'Not tracked', 1)], {
+				...lines(2, 2),
+				...on(1, 1, { trackingCriteria: { firstComparingIteration: 0, secondComparingIteration: 0 } })
+			})
 		];
 	});
 
 	it('places threads on the latest lines, and marks the ones whose lines changed', async () => {
 		const { threads: found, general } = await azureComments(ref);
 		const byId = Object.fromEntries(found.map((t) => [t.id, t]));
-		expect(Object.keys(byId)).toEqual(['t1', 't2', 't3', 't4']);
+		expect(Object.keys(byId)).toEqual(['t1', 't2', 't3', 't4', 't8']);
 		expect(byId.t1).toMatchObject({ path: 'src/app.ts', start: { side: 'new', line: 3 }, end: { side: 'new', line: 5 }, resolved: true, commit: 'head2' });
 		expect(byId.t1.entries.map((e) => e.author)).toEqual(['Bob', 'Ann']);
 		expect(byId.t2).toMatchObject({ start: { line: 9 }, originalLine: 4, commit: 'head1', outdated: false, resolved: false });
 		expect(byId.t3).toMatchObject({ outdated: true, originalStartLine: 6, originalLine: 7 });
 		expect(byId.t3.start).toBeUndefined();
 		expect(byId.t4).toMatchObject({ outdated: false });
+		expect(byId.t8).toMatchObject({ outdated: true, originalLine: 2 });
+		expect(byId.t8.start).toBeUndefined();
 		expect(general.map((g) => g.body)).toEqual(['Overall']);
 	});
 
 	it("counts a person's votes and threads as their review, which can be left out", async () => {
 		const { reviews } = await azureComments(ref);
 		expect(reviews).toEqual([
-			{ id: 'ra-1', author: 'Ann', state: 'COMMENTED', createdAt: '2026-01-01T00:00:00Z', comments: 4 },
+			{ id: 'ra-1', author: 'Ann', state: 'COMMENTED', createdAt: '2026-01-01T00:00:00Z', comments: 5 },
 			{ id: 'rb-2', author: 'Bob', state: 'CHANGES_REQUESTED', createdAt: '2026-01-04T00:00:00Z', comments: 1 }
 		]);
 		const left = withoutReviews(await azureConversation(ref), ['rb-2']);
 		expect(left.reviews).toEqual([]);
 		expect(left.comments).toEqual([]);
-		expect(left.threads.map((t) => t.entries[0].body)).toEqual(['Followed', 'Changed since', 'Whole file']);
+		expect(left.threads.map((t) => t.entries[0].body)).toEqual(['Followed', 'Changed since', 'Whole file', 'Not tracked']);
+	});
+
+	it.each([
+		[
+			'the identity it names',
+			{ CodeReviewVotedByIdentity: { $value: '1' }, CodeReviewVotedByTfId: { $value: 'other' } },
+			{ 1: { id: 'AB-12', displayName: 'Bob' } }
+		],
+		['the id it gives', { CodeReviewVotedByTfId: { $value: 'AB12' } }, undefined]
+	])('dates a vote by %s', (_, properties, identities) => {
+		const vote = thread(1, [{ ...said(1, ann, 'Bob voted 10', 4), commentType: 'system' }], {
+			publishedDate: '2026-01-04T00:00:00Z',
+			properties: { CodeReviewThreadType: { $value: 'VoteUpdate' }, ...properties },
+			identities
+		}) as unknown as RawThread;
+		const raw = { creationDate: '2026-01-01T00:00:00Z', reviewers: [{ id: 'ab-12', displayName: 'Bob', vote: 10 }] };
+		expect(azureReviews(raw, [vote])).toMatchObject([{ author: 'Bob', state: 'APPROVED', createdAt: '2026-01-04T00:00:00Z' }]);
 	});
 });
 
@@ -212,7 +252,55 @@ describe('posting a review', () => {
 	});
 });
 
+describe('a PR from a fork', () => {
+	it("isn't opened, though where it stands can still be read", async () => {
+		pullFields = { forkSource: { name: 'refs/heads/topic' } };
+		await expect(azurePull(ref)).rejects.toThrow("doesn't support Azure DevOps PRs from forks");
+		expect(await azureStatus(ref)).toMatchObject({ state: 'OPEN', head: 'head2' });
+	});
+});
+
 describe('where PRs stand', () => {
+	it("asks for a commit's parents once, even after a restart", async () => {
+		const sha = `sha-${Date.now()}`;
+		commits = [sha];
+		const merges = [{ sha, date: '2026-01-01T00:00:00Z', merge: true }];
+		expect((await azureStatus(ref))!.commits).toEqual(merges);
+		const store = globalThis as unknown as Record<symbol, unknown>;
+		for (const key of Object.getOwnPropertySymbols(store)) if (key.description?.startsWith('docent.')) delete store[key];
+		vi.resetModules();
+		const restarted = await import('./pr.server');
+		expect((await restarted.azureStatus(ref))!.commits).toEqual(merges);
+		expect(calls.filter((c) => c.path === `commits/${sha}`)).toHaveLength(1);
+	});
+
+	it('reads at most 4 at a time, and the rest when one fails', async () => {
+		const answer = fetch;
+		const open = new Map<string, number>();
+		let most = 0;
+		vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+			const number = /pullRequests\/(\d+)/.exec(input)?.[1];
+			if (!number) return answer(input, init);
+			open.set(number, (open.get(number) ?? 0) + 1);
+			most = Math.max(most, open.size);
+			await new Promise((resolve) => setImmediate(resolve));
+			const left = open.get(number)! - 1;
+			if (left) open.set(number, left);
+			else open.delete(number);
+			return answer(input, init);
+		});
+		const prs = Array.from({ length: 10 }, (_, i) => ({ ...ref, number: String(20 + i) }));
+		const numbers = prs.map((p) => p.number);
+		const all = await fetchPrStatuses(prs);
+		expect(most).toBe(4);
+		expect(all.partial).toBe(false);
+		expect(all.statuses.map((s) => s.number)).toEqual(numbers);
+		refuse = (_, path) => path.startsWith('pullRequests/22');
+		const rest = await fetchPrStatuses(prs);
+		expect(rest.partial).toBe(true);
+		expect(rest.statuses.map((s) => s.number)).toEqual(numbers.filter((n) => n !== '22'));
+	});
+
 	it("leaves out a PR that's gone, and marks the answer partial when one can't be read", async () => {
 		expect(await fetchPrStatuses([{ ...ref, number: '404' }])).toEqual({ statuses: [], partial: false });
 		refuse = () => true;

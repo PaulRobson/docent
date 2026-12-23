@@ -3,6 +3,7 @@ import type { GitHubComments, GitHubThread } from '../github/comments.server.js'
 import type { ConversationEntry, InlineThread, PrConversation, PrStatus, ReviewEntry } from '../github/github.server.js';
 import type { ReviewEvent, ReviewPayload } from '../features/posting/postReview.server.js';
 import { persistent } from '../storage/persistent.server.js';
+import { database } from '../storage/store.server.js';
 import type { AutoMerge, PrCommit, PrRef } from '../types.js';
 import { AzureError, azureGit, azureList, azureOrg, azureText, azureToken, confirmAccount } from './client.server.js';
 import { azurePrUrl, azureRepo } from './ref.js';
@@ -20,6 +21,7 @@ interface RawPull {
 	status: 'active' | 'abandoned' | 'completed';
 	creationDate: string;
 	closedDate?: string;
+	forkSource?: object;
 	createdBy: Identity;
 	lastMergeSourceCommit?: { commitId: string };
 	lastMergeTargetCommit?: { commitId: string };
@@ -58,6 +60,8 @@ export interface RawThread {
 	pullRequestThreadContext?: {
 		iterationContext?: { firstComparingIteration: number; secondComparingIteration: number };
 		trackingCriteria?: {
+			firstComparingIteration: number;
+			secondComparingIteration: number;
 			origLeftFileStart?: Position;
 			origLeftFileEnd?: Position;
 			origRightFileStart?: Position;
@@ -65,6 +69,7 @@ export interface RawThread {
 		};
 	} | null;
 	properties?: Record<string, { $value: unknown }>;
+	identities?: Record<string, Identity> | null;
 }
 
 const rawPull = ({ owner, repo, number }: PrRef) => azureGit<RawPull>(owner, repo, `pullRequests/${number}`);
@@ -91,6 +96,7 @@ function autoMergeOf({ autoCompleteSetBy, completionOptions }: RawPull): AutoMer
 
 export async function azurePull(ref: PrRef): Promise<Pull> {
 	const { raw, head, base } = await pullAt(ref);
+	if (raw.forkSource) throw new Error("Docent doesn't support Azure DevOps PRs from forks.");
 	return {
 		title: raw.title,
 		body: raw.description ?? null,
@@ -108,17 +114,25 @@ export async function azureMergeBase(owner: string, repo: string, base: string, 
 	return value[0].commitId;
 }
 
-// Commits' parents, which a PR's list of commits leaves out. They never
-// change, so each commit is asked for once.
-const parents = persistent('azure.parents', () => new Map<string, string[]>());
+// Commits' parents, which a PR's list of commits leaves out. A commit's id
+// covers its parents, so each is asked for once and kept for every repo.
+const db = persistent('azure-tables', () => {
+	const opened = database();
+	opened.exec(`
+    CREATE TABLE IF NOT EXISTS azure_parents (
+      commit_sha TEXT PRIMARY KEY,
+      parents TEXT NOT NULL
+    )
+  `);
+	return opened;
+});
 
 async function parentsOf(owner: string, repo: string, sha: string): Promise<string[]> {
-	const key = `${owner}/${repo}/${sha}`;
-	const known = parents.get(key);
-	if (known) return known;
-	const found = (await azureGit<{ parents: string[] }>(owner, repo, `commits/${sha}`)).parents;
-	parents.set(key, found);
-	return found;
+	const known = db.prepare('SELECT parents FROM azure_parents WHERE commit_sha = ?').get(sha) as { parents: string } | undefined;
+	if (known) return JSON.parse(known.parents) as string[];
+	const { parents } = await azureGit<{ parents: string[] }>(owner, repo, `commits/${sha}`);
+	db.prepare('INSERT OR REPLACE INTO azure_parents (commit_sha, parents) VALUES (?, ?)').run(sha, JSON.stringify(parents));
+	return parents;
 }
 
 // The PR's commits, oldest first, or only its latest `limit`.
@@ -183,6 +197,15 @@ const STATES: Record<number, string> = { 10: 'APPROVED', 5: 'APPROVED', [-5]: 'C
 // person said counts as their review, by their id.
 const reviewOf = (author: Identity) => `r${author.id}`;
 
+// Who a vote's thread is about. Azure DevOps names them in one of two
+// properties, or only as the author of its comment.
+function voterOf({ properties, identities, comments }: RawThread): string | undefined {
+	const named = identities?.[String(properties?.CodeReviewVotedByIdentity?.$value)]?.id ?? properties?.CodeReviewVotedByTfId?.$value;
+	return (named as string | undefined) ?? comments[0]?.author.id;
+}
+
+const plainId = (id: string) => id.replaceAll('-', '').toLowerCase();
+
 // Each person who voted or started a thread, with their vote and when they
 // last did either.
 export function azureReviews(raw: Pick<RawPull, 'reviewers' | 'creationDate'>, threads: RawThread[]): GitHubComments['reviews'] {
@@ -196,10 +219,11 @@ export function azureReviews(raw: Pick<RawPull, 'reviewers' | 'creationDate'>, t
 	const voted = new Map<string, string>();
 	for (const t of threads) {
 		const [first] = saidIn(t);
+		const voter = t.properties?.CodeReviewThreadType?.$value === 'VoteUpdate' ? voterOf(t) : undefined;
 		if (first) seen(first.author, first.publishedDate);
-		else if (t.properties?.CodeReviewThreadType?.$value === 'VoteUpdate' && t.comments[0]) voted.set(t.comments[0].author.id, t.publishedDate);
+		else if (voter) voted.set(plainId(voter), t.publishedDate);
 	}
-	for (const r of raw.reviewers ?? []) if (STATES[r.vote] && !r.isContainer) seen(r, voted.get(r.id) ?? raw.creationDate).state = STATES[r.vote];
+	for (const r of raw.reviewers ?? []) if (STATES[r.vote] && !r.isContainer) seen(r, voted.get(plainId(r.id)) ?? raw.creationDate).state = STATES[r.vote];
 	for (const c of threads.filter((t) => t.threadContext).flatMap(saidIn)) {
 		const review = people.get(c.author.id);
 		if (review) review.comments++;
@@ -210,16 +234,19 @@ export function azureReviews(raw: Pick<RawPull, 'reviewers' | 'creationDate'>, t
 const entryOf = (c: RawThread['comments'][number]) => ({ author: c.author.displayName, body: c.content!, createdAt: c.publishedDate });
 
 // A thread on a file, placed at the latest iteration. One left on an earlier
-// iteration has its lines tracked to it; without that, they've changed since.
+// iteration is there only when its lines were tracked to the latest one;
+// otherwise they've changed since.
 export function azureThread(t: RawThread, iterations: Pick<Iteration, 'id' | 'sourceRefCommit'>[]): GitHubThread {
 	const at = t.threadContext!;
 	const { iterationContext: left, trackingCriteria: from } = t.pullRequestThreadContext ?? {};
 	const side = at.rightFileStart ? ('new' as const) : ('old' as const);
 	const start = at.rightFileStart ?? at.leftFileStart;
 	const end = at.rightFileEnd ?? at.leftFileEnd ?? start;
+	const latest = iterations.at(-1)?.id;
+	const tracked = !!from && from.secondComparingIteration === latest;
 	const leftOnLatest =
-		!left || (left.secondComparingIteration === iterations.at(-1)?.id && (side === 'new' || left.firstComparingIteration === left.secondComparingIteration));
-	const placed = !!start && (!!from || leftOnLatest);
+		!left || (left.secondComparingIteration === latest && (side === 'new' || left.firstComparingIteration === left.secondComparingIteration));
+	const placed = !!start && (tracked || leftOnLatest);
 	const originalStart = from?.origRightFileStart ?? from?.origLeftFileStart ?? start;
 	const originalEnd = from?.origRightFileEnd ?? from?.origLeftFileEnd ?? end;
 	const commit = iterations.find((i) => i.id === left?.secondComparingIteration)?.sourceRefCommit.commitId;

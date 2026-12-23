@@ -355,14 +355,7 @@ export async function fetchPrStatuses(prs: Ref[]): Promise<{ statuses: PrStatus[
 	let partial = false;
 	const [locals, azures, remotes] = await Promise.all([
 		Promise.all(local.map((pr) => localStatus(pr).catch(() => null))),
-		Promise.all(
-			azure.map((pr) =>
-				azureStatus(pr).catch(() => {
-					partial = true;
-					return null;
-				})
-			)
-		),
+		azureStatuses(azure, () => (partial = true)),
 		githubStatuses(remote).catch((err) => {
 			if (remote.length === prs.length) throw err;
 			partial = true;
@@ -372,6 +365,23 @@ export async function fetchPrStatuses(prs: Ref[]): Promise<{ statuses: PrStatus[
 	const key = (pr: Ref) => `${pr.owner}/${pr.repo}/${pr.number}`;
 	const found = new Map([...locals, ...azures, ...remotes].flatMap((s) => (s ? [[key(s), s] as const] : [])));
 	return { statuses: prs.flatMap((pr) => found.get(key(pr)) ?? []), partial };
+}
+
+// Each takes several requests, so only 4 PRs are read at a time.
+async function azureStatuses(prs: Ref[], onFailed: () => void): Promise<(PrStatus | null)[]> {
+	const waiting = [...prs];
+	const statuses: (PrStatus | null)[] = [];
+	const readWaiting = async () => {
+		for (let pr = waiting.shift(); pr; pr = waiting.shift()) {
+			try {
+				statuses.push(await azureStatus(pr));
+			} catch {
+				onFailed();
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: 4 }, readWaiting));
+	return statuses;
 }
 
 // A local branch is open as long as it's reviewed; its dates are its commits'.
